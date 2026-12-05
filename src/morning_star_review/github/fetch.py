@@ -39,6 +39,7 @@ from morning_star_review.core.errors import MsreviewBadRequest
 from morning_star_review.core.jsonio import read_verified, write_json_atomic
 from morning_star_review.core.naming import parse_pr_url
 from morning_star_review.core.runctx import RunContext
+from morning_star_review.diff.incremental import major_version
 from morning_star_review.github import graphql
 from morning_star_review.github.commands import Commands, collect_commands
 from morning_star_review.github.http import GitHubGraphQLError, GitHubHttp
@@ -147,10 +148,6 @@ async def _load_config(
     return load_repo_config(text)
 
 
-def _major(version: str) -> str:
-    return version.split(".", 1)[0]
-
-
 def decide_skip(
     req: ReviewRequest,
     *,
@@ -182,7 +179,7 @@ def decide_skip(
         and prior.head_sha == head_sha
         and prior.complete
         and prior.config_hash == cfg.config_hash
-        and _major(prior.tool_version) == _major(__version__)
+        and major_version(prior.tool_version) == major_version(__version__)
     ):
         return "already_reviewed"
     return None

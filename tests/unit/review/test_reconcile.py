@@ -17,7 +17,9 @@ from morning_star_review.review.reconcile import (
     Source,
     apply_verification,
     build_findings,
+    carried_finding,
     combine_prior_status,
+    context_fingerprint,
     reconcile_priors,
     refound_priors,
     repeat_of,
@@ -481,3 +483,73 @@ def test_new_finding_repeating_a_dismissed_one_is_dropped(make) -> None:
     [(dropped, same)] = built.repeats
     assert dropped.title == REPEAT_TITLE and same.id == "f00000000000d"
     assert dropped.id not in built.reported_ids
+
+
+def test_guard_added_above_verbatim_evidence_resolves_when_model_says_fixed(make) -> None:
+    before = [
+        "def record(self, nid, rater):",
+        "    agg = self.note_agg.get(nid)",
+        "    if agg is None:",
+        '        agg = self.note_agg[nid] = {"raters": set()}',
+        "    agg['raters'].add(rater)",
+    ]
+    after = [
+        "def record(self, nid, rater):",
+        "    agg = self.note_agg.get(nid)",
+        "    if agg is None:",
+        "        if len(self.note_agg) >= self.note_cap:",
+        "            return",
+        '        agg = self.note_agg[nid] = {"raters": set()}',
+        "    agg['raters'].add(rater)",
+    ]
+    ev = '        agg = self.note_agg[nid] = {"raters": set()}'
+    ctx_hash = context_fingerprint(before, 4, 4)
+    prior = make.prior_finding(id="f9687597c518d", line=4, evidence=ev, context_hash=ctx_hash)
+    state = make.prior_state([prior])
+    status = [PriorStatus(id="f9687597c518d", status="fixed", reason="note_cap guard added")]
+
+    resolved = reconcile_priors(state, status, lambda _p: after)
+    assert [(r.id, r.action) for r in resolved] == [("f9687597c518d", "resolve")]
+
+    still = reconcile_priors(state, [], lambda _p: after)
+    assert [(r.id, r.action) for r in still] == [("f9687597c518d", "keep_open")]
+
+    hallucinated = reconcile_priors(state, status, lambda _p: before)
+    assert [(r.id, r.action) for r in hallucinated] == [("f9687597c518d", "keep_open")]
+
+
+def test_legacy_prior_without_context_hash_resolves_with_nearby_incremental_hunk(make) -> None:
+    lines = [f"line_{i} = {i}" for i in range(1, 60)]
+    lines[19] = '    fd, ppath = tempfile.mkstemp(prefix="x_")'
+    prior = make.prior_finding(
+        id="f734c9465dcd5",
+        line=20,
+        evidence='fd, ppath = tempfile.mkstemp(prefix="x_")',
+    )
+    state = make.prior_state([prior])
+    status = [PriorStatus(id="f734c9465dcd5", status="fixed", reason="wrapped in try/finally")]
+
+    near = reconcile_priors(state, status, lambda _p: lines, incremental_hunks={PY: [(18, 25)]})
+    assert [(r.id, r.action) for r in near] == [("f734c9465dcd5", "resolve")]
+
+    far = reconcile_priors(state, status, lambda _p: lines, incremental_hunks={PY: [(50, 55)]})
+    assert [(r.id, r.action) for r in far] == [("f734c9465dcd5", "keep_open")]
+
+
+def test_carried_finding_reanchors_shifted_lines_and_renamed_path(make) -> None:
+    lines = ["x = 0"] * 120 + ["    out = _augment(out, exp_vec)", "    return out"]
+    prior = make.prior_finding(
+        id="feb6363b90645",
+        path="old/service.py",
+        line=15,
+        start_line=15,
+        evidence="out = _augment(out, exp_vec)",
+    )
+    carried = carried_finding(
+        prior,
+        head_text=lambda p: lines if p == "new/service.py" else None,
+        renamed_from={"old/service.py": "new/service.py"},
+    )
+    assert carried.path == "new/service.py"
+    assert carried.line == 121
+    assert carried.start_line == 121

@@ -42,6 +42,7 @@ from morning_star_review.review.reconcile import (
     apply_verification,
     build_findings,
     combine_prior_status,
+    context_fingerprint,
     reconcile_priors,
     refound_priors,
     sources_from_draft,
@@ -180,6 +181,9 @@ def _open_entry(
 ) -> PriorFinding:
     """The state entry of an open finding, with the text a later summary shows."""
     prior = recorded.get(f.id)
+    ctx_hash = context_fingerprint(head(f.path), f.start_line or f.line, f.line)
+    if ctx_hash is None and f.carried and prior is not None:
+        ctx_hash = prior.context_hash
     return PriorFinding(
         id=f.id,
         path=f.path,
@@ -194,6 +198,7 @@ def _open_entry(
         category=f.category,
         explanation=f.explanation[:_EXPLANATION_MAX],
         fix=f.fix[:_FIX_MAX] if f.fix else None,
+        context_hash=ctx_hash,
     )
 
 
@@ -400,6 +405,7 @@ def finalize(
         bot_login=snap.bot_login,
         existing_paths={f.path for f in snap.files if f.status != "removed"},
         commands=snap.dismiss_commands,
+        incremental_hunks=anchors.incremental_hunks,
     )
     built = build_findings(
         sources,

@@ -349,6 +349,7 @@ class PriorFinding(Contract):
     fixed_in: str | None = Field(default=None, max_length=64)  # head sha that fixed it
     dismissed_by: str | None = Field(default=None, max_length=100)
     dismiss_reason: str | None = Field(default=None, max_length=200)
+    context_hash: str | None = Field(default=None, max_length=32)
 
 
 class PriorState(Contract):
@@ -443,7 +444,8 @@ class AnchorMap(Contract):
     """Written to anchors.json; not a payload."""
 
     files: dict[str, AnchorFile]
-    renamed_from: dict[str, str]  # old path -> new path
+    renamed_from: dict[str, str]
+    incremental_hunks: dict[str, list[tuple[int, int]]] = Field(default_factory=dict)
 
 
 class ExcludedFile(Contract):

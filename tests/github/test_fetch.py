@@ -267,3 +267,12 @@ async def test_dismiss_commands_are_read_with_the_prior_state(
     fake.issue_comments = [c for c in fake.issue_comments if c["user"]["login"] != BOT]
     snap = await snapshot(fake, tmp_path)
     assert snap.dismiss_commands == [] and snap.ignored_commands == []
+
+
+async def test_minor_0x_tool_version_upgrade_is_not_skipped_as_already_reviewed(
+    fake: FakeGitHub, tmp_path: Path
+) -> None:
+    old = make_state().model_copy(update={"tool_version": "0.2.0"})
+    fake.add_issue_comment(f"{st.SUMMARY_MARKER}\n{st.encode_state(old)}")
+    snap = await snapshot(fake, tmp_path)
+    assert snap.skip is None

@@ -27,7 +27,16 @@ def _anchor_file(fp: FilePatch) -> AnchorFile | None:
     return AnchorFile(path=fp.path, right_lines=right, hunks=hunks)
 
 
-def build_anchor_map(files: list[PrFile], github_patches: Mapping[str, FilePatch]) -> AnchorMap:
+def _hunk_ranges(fp: FilePatch) -> list[tuple[int, int]]:
+    return [(h.new_start, h.new_start + max(h.new_len, 1) - 1) for h in fp.hunks if h.new_start > 0]
+
+
+def build_anchor_map(
+    files: list[PrFile],
+    github_patches: Mapping[str, FilePatch],
+    *,
+    incremental_patches: Mapping[str, FilePatch] | None = None,
+) -> AnchorMap:
     """Anchors for every PR file that has a GitHub patch with at least one RIGHT line."""
     out: dict[str, AnchorFile] = {}
     renamed: dict[str, str] = {}
@@ -40,7 +49,13 @@ def build_anchor_map(files: list[PrFile], github_patches: Mapping[str, FilePatch
         af = _anchor_file(fp)
         if af is not None:
             out[f.path] = af
-    return AnchorMap(files=out, renamed_from=renamed)
+    inc_hunks: dict[str, list[tuple[int, int]]] = {}
+    if incremental_patches:
+        for path, fp in incremental_patches.items():
+            ranges = _hunk_ranges(fp)
+            if ranges:
+                inc_hunks[path] = ranges
+    return AnchorMap(files=out, renamed_from=renamed, incremental_hunks=inc_hunks)
 
 
 def is_anchorable(am: AnchorMap, path: str, line: int) -> bool:
