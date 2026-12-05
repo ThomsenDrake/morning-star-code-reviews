@@ -95,7 +95,10 @@ REPORT_REASONS: dict[str, str] = {
 
 SKIP_REASONS: dict[str, str] = {
     "closed": "Skipped: the pull request is closed.",
-    "draft": "Skipped: the pull request is a draft (enable review.drafts or use --force).",
+    "draft": (
+        "Skipped: the pull request is a draft (comment /msreview review, enable review.drafts, "
+        "or use --force)."
+    ),
     "superseded": "Skipped: the pull request has a newer head commit than this run expected.",
     "already_reviewed": (
         "Skipped: this head commit was already reviewed with the same configuration."
@@ -104,6 +107,7 @@ SKIP_REASONS: dict[str, str] = {
         "Skipped: the current head commit has no review yet; /msreview commands apply "
         "when it is reviewed."
     ),
+    "unauthorized": "Skipped: the commenter does not have write access to trigger a review.",
 }
 
 _SUPERSEDED_DURING_PUBLISH = (

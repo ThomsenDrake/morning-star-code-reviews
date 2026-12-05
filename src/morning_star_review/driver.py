@@ -172,6 +172,8 @@ class DriverConfig:
     defer_publish_dir: Path | None = None
     # Re-apply `/msreview` commands to the review of the current head (no model runs).
     refresh: bool = False
+    trigger_command: Literal["review", "full"] | None = None
+    trigger_author: str | None = None
 
 
 @dataclass
@@ -349,6 +351,8 @@ def build_request(cfg: DriverConfig) -> tuple[ReviewRequest, PrRef]:
             post=cfg.post,
             force=cfg.force,
             refresh=cfg.refresh,
+            trigger_command=cfg.trigger_command,
+            trigger_author=cfg.trigger_author,
             overrides=cfg.overrides,
             policy=cfg.policy,
             run_label=cfg.run_label[:200],

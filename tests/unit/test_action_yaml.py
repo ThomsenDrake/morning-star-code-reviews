@@ -48,7 +48,7 @@ def test_action_inputs_and_defaults() -> None:
         "verifier-effort", "max-cost-usd", "max-tool-calls", "explorer-minutes",
         "verifier-max-tool-calls", "verifier-minutes", "allowed-models", "review-drafts",
         "labels", "suggestions", "fail-on", "deadline-minutes", "telemetry", "pr-url",
-        "expected-head-sha", "remove-label",
+        "expected-head-sha", "remove-label", "force",
     }  # fmt: skip
     assert set(inputs) == expected
     assert inputs["mistral-api-key"]["required"] is True
@@ -105,9 +105,39 @@ def test_action_env_matches_the_ci_contract() -> None:
             "github.event.issue.pull_request.html_url }}"
         )
     assert review["env"]["MSREVIEW_REFRESH"] == "${{ github.event_name == 'issue_comment' }}"
+    assert review["env"]["MSREVIEW_COMMENT_BODY"] == "${{ github.event.comment.body }}"
+    assert review["env"]["MSREVIEW_COMMENT_AUTHOR"] == "${{ github.event.comment.user.login }}"
+    assert review["env"]["MSREVIEW_FORCE"] == "${{ inputs.force }}"
     assert cli._ci_settings({**PR, "MSREVIEW_REFRESH": "true"})["refresh"] is True
     assert cli._ci_settings({**PR, "MSREVIEW_REFRESH": "false"})["refresh"] is False
     assert cli._ci_settings(PR)["refresh"] is False
+    rev = cli._ci_settings(
+        {
+            **PR,
+            "MSREVIEW_REFRESH": "true",
+            "MSREVIEW_COMMENT_BODY": "/msreview review",
+            "MSREVIEW_COMMENT_AUTHOR": "maintainer",
+        }
+    )
+    assert rev["refresh"] is False
+    assert rev["trigger_command"] == "review"
+    assert rev["trigger_author"] == "maintainer"
+    full = cli._ci_settings(
+        {
+            **PR,
+            "MSREVIEW_REFRESH": "true",
+            "MSREVIEW_COMMENT_BODY": "/msreview full",
+            "MSREVIEW_COMMENT_AUTHOR": "maintainer",
+        }
+    )
+    assert full["refresh"] is False
+    assert full["trigger_command"] == "full"
+    disp = cli._ci_settings({**PR, "GITHUB_EVENT_NAME": "workflow_dispatch"})
+    assert disp["trigger_command"] == "review" and disp["force"] is False
+    disp_full = cli._ci_settings(
+        {**PR, "GITHUB_EVENT_NAME": "workflow_dispatch", "MSREVIEW_FORCE": "true"}
+    )
+    assert disp_full["force"] is True and disp_full["trigger_command"] is None
 
 
 PR = {"MSREVIEW_PR_URL": "https://github.com/o/r/pull/1"}
@@ -240,12 +270,15 @@ def test_docs_name_the_current_release() -> None:
 
 def test_example_workflow_skips_forks() -> None:
     doc = load(EXAMPLE)
-    assert doc["on"] == {
-        "pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]},
-        "issue_comment": {"types": ["created", "edited"]},
+    assert doc["on"]["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened", "ready_for_review"]
     }
+    assert doc["on"]["issue_comment"] == {"types": ["created"]}
+    assert "workflow_dispatch" in doc["on"]
+    assert set(doc["on"]["workflow_dispatch"]["inputs"]) == {"pr_number", "full"}
     job = doc["jobs"]["review"]
     assert "head.repo.full_name == github.repository" in job["if"]
+    assert "github.event_name == 'workflow_dispatch'" in job["if"]
     # Rate limits make a review slower: about 20 above the 90-minute default deadline.
     assert job["timeout-minutes"] == 110
     assert 'deadline-minutes: "90"' in EXAMPLE.read_text()
@@ -257,21 +290,21 @@ def test_example_workflow_runs_dismiss_commands() -> None:
     doc = load(EXAMPLE)
     job = doc["jobs"]["review"]
     condition = " ".join(job["if"].split())
-    # Only comments on pull requests that hold a dismiss command, by people who may
+    # Only comments on pull requests that hold a /msreview command, by people who may
     # have write access (msreview checks the permission itself).
     assert "github.event_name == 'issue_comment' && github.event.issue.pull_request" in condition
-    assert "contains(github.event.comment.body, '/msreview dismiss')" in condition
+    assert "contains(github.event.comment.body, '/msreview ')" in condition
     # Bots never: our own summary mentions the command, and every edit of it is a comment.
     assert "github.event.comment.user.type != 'Bot'" in condition
     assert 'fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\')' in condition
     assert "github.event.comment.author_association" in condition
     # Per job, so the runs other comments start (and skip) never join the group; a push
-    # cancels the review in progress, a command waits for it.
+    # cancels the review in progress, a command or dispatch waits for it.
     assert "concurrency" not in doc
     group = " ".join(job["concurrency"]["group"].split())
     assert group == (
         "${{ github.workflow }}-${{ github.event.pull_request.number || "
-        "github.event.issue.number }}"
+        "github.event.issue.number || inputs.pr_number }}"
     )
     assert job["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
 

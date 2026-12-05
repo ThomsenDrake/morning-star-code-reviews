@@ -128,6 +128,12 @@ inputs:
       "msreview: safe-to-review", so every new push needs a fresh approval).
     required: false
     default: ""
+  force:
+    description: >-
+      true | false: force a full review even if the head commit was already reviewed
+      or the pull request is a draft.
+    required: false
+    default: "false"
 
 outputs:
   status:
@@ -183,13 +189,19 @@ runs:
       shell: bash
       env:
         UV_NO_CONFIG: "1"
+        MSREVIEW_EVENT_NAME: ${{ github.event_name }}
+        MSREVIEW_COMMENT_BODY: ${{ github.event.comment.body }}
       run: |
         set -euo pipefail
         unset UV_INDEX_URL UV_DEFAULT_INDEX UV_EXTRA_INDEX_URL UV_INDEX_STRATEGY PIP_INDEX_URL
         UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-worker" \
           uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable
-        UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-agent" \
-          uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable --extra agent
+        if [ "$MSREVIEW_EVENT_NAME" != "issue_comment" ] || \
+          "$RUNNER_TEMP/msreview/venv-worker/bin/python" -c \
+          'import os, sys; from morning_star_review.github.commands import parse_review_command; sys.exit(0 if parse_review_command(os.environ.get("MSREVIEW_COMMENT_BODY", "")) else 1)'; then
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-agent" \
+            uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable --extra agent
+        fi
 
     - id: review
       shell: bash
@@ -209,8 +221,12 @@ runs:
         MSREVIEW_PR_URL: >-
           ${{ inputs.pr-url || github.event.pull_request.html_url ||
           github.event.issue.pull_request.html_url }}
-        # A `/msreview` command comment: re-apply the commands, never run a model.
+        # A `/msreview dismiss` comment refreshes without running models; `/msreview review`
+        # and `/msreview full` clear refresh and run a review.
         MSREVIEW_REFRESH: ${{ github.event_name == 'issue_comment' }}
+        MSREVIEW_COMMENT_BODY: ${{ github.event.comment.body }}
+        MSREVIEW_COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+        MSREVIEW_FORCE: ${{ inputs.force }}
         # The event's head SHA only binds the run when the run reviews the event's PR.
         MSREVIEW_HEAD_SHA: >-
           ${{ inputs.expected-head-sha || ((inputs.pr-url == '' ||

@@ -43,7 +43,7 @@ from morning_star_review.diff.incremental import major_version
 from morning_star_review.github import graphql
 from morning_star_review.github.commands import Commands, collect_commands
 from morning_star_review.github.http import GitHubGraphQLError, GitHubHttp
-from morning_star_review.github.permissions import PermissionCache, can_dismiss
+from morning_star_review.github.permissions import DISMISS_LEVELS, PermissionCache, can_dismiss
 from morning_star_review.github.publish import report_reason
 from morning_star_review.github.state import (
     decode_state,
@@ -157,6 +157,7 @@ def decide_skip(
     draft: bool,
     cfg: ResolvedConfig,
     prior: PriorState | None,
+    trigger_allowed: bool = True,
 ) -> SkipReason | None:
     """DESIGN 9.4 order: superseded, closed, draft, already reviewed.
 
@@ -172,6 +173,8 @@ def decide_skip(
         return "closed"
     if req.refresh:
         return None if prior is not None and prior.head_sha == head_sha else "not_reviewed"
+    if req.trigger_command in ("review", "full"):
+        return None if trigger_allowed else "unauthorized"
     if draft and not cfg.review_drafts:
         return "draft"
     if (
@@ -371,8 +374,18 @@ async def build_snapshot(
     state: Literal["open", "closed"] = "closed" if pr.get("state") == "closed" else "open"
     merged = bool(pr.get("merged"))
     draft = bool(pr.get("draft"))
+    trigger_allowed = True
+    if req.trigger_command in ("review", "full") and req.trigger_author and gh.has_token:
+        trigger_allowed = (await perms.get(req.trigger_author)) in DISMISS_LEVELS
     skip = decide_skip(
-        req, head_sha=head_sha, state=state, merged=merged, draft=draft, cfg=cfg, prior=prior
+        req,
+        head_sha=head_sha,
+        state=state,
+        merged=merged,
+        draft=draft,
+        cfg=cfg,
+        prior=prior,
+        trigger_allowed=trigger_allowed,
     )
     reason = _cannot_post_reason(req, ctx)
     return PrSnapshot(

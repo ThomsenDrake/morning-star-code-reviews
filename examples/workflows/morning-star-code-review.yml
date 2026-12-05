@@ -13,16 +13,28 @@
 # ThomsenDrake/morning-star-code-reviews (maintainer approval per push), or on demand
 # with `msreview review <PR URL>`.
 #
-# A `/msreview dismiss <id> <reason>` comment from someone with write access dismisses
-# findings; the run it starts updates the summary and the label without any model.
-# Every other comment starts a run whose job is skipped.
+# Comment `/msreview review` (incremental, or full on a draft/already-reviewed PR),
+# `/msreview full` (always full), or `/msreview dismiss <id> <reason>` (no models)
+# from an account with write access. You can also trigger a review manually via
+# Actions -> Run workflow (workflow_dispatch).
 name: Morning Star Code Review
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
-    types: [created, edited]
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: string
+      full:
+        description: Run a full review instead of an incremental review
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -36,16 +48,17 @@ jobs:
       github.actor != 'dependabot[bot]') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' &&
-      contains(github.event.comment.body, '/msreview dismiss') &&
+      contains(github.event.comment.body, '/msreview ') &&
       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
-      github.event.comment.author_association))
+      github.event.comment.author_association)) ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Per job, so runs that skip it do not join the group. A new push cancels the
-    # review in progress; a command waits for it.
+    # review in progress; a command or manual dispatch waits for it.
     concurrency:
       group: >-
         ${{ github.workflow }}-${{ github.event.pull_request.number ||
-        github.event.issue.number }}
+        github.event.issue.number || inputs.pr_number }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # Model rate limits slow a review down; keep this about 20 above deadline-minutes.
     timeout-minutes: 110
@@ -56,6 +69,10 @@ jobs:
           mistral-api-key: ${{ secrets.MSREVIEW_MISTRAL_API_KEY }}
           client-id: ${{ vars.MSREVIEW_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.MSREVIEW_APP_PRIVATE_KEY }}
+          pr-url: >-
+            ${{ github.event_name == 'workflow_dispatch' &&
+            format('{0}/{1}/pull/{2}', github.server_url, github.repository, inputs.pr_number) || '' }}
+          force: ${{ github.event_name == 'workflow_dispatch' && inputs.full && 'true' || 'false' }}
           # preset: best              # best | balanced | single | fast | mistral
           # explorers: zai-glm-5-4,mistral-large-4
           # verify: "true"

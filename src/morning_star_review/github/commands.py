@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from morning_star_review.core.contract import DismissCommand
 from morning_star_review.github.permissions import can_dismiss
@@ -24,8 +24,10 @@ __all__ = [
     "MAX_COMMANDS",
     "Commands",
     "DismissLine",
+    "ReviewCommand",
     "collect_commands",
     "parse_dismiss_lines",
+    "parse_review_command",
 ]
 
 DISMISS_HINT = "/msreview dismiss <id> <reason>"
@@ -33,7 +35,10 @@ MAX_COMMANDS = 100
 _MAX_NOTES = 20
 _REASON_MAX = 200
 
+ReviewCommand = Literal["review", "full"]
+
 _COMMAND = re.compile(r"^/msreview[ \t]+dismiss\b(?P<rest>.*)$", re.IGNORECASE)
+_REVIEW_COMMAND = re.compile(r"^/msreview[ \t]+(?P<cmd>review|full)\b", re.IGNORECASE)
 _ID = re.compile(r"`?(f[0-9a-f]{6,32})`?[,;:]?", re.IGNORECASE)
 _FENCE = re.compile(r"^(`{3,}|~{3,})")
 _LEADING = " \t:;,.-–—"  # noqa: RUF001 - separators people type between the ids and the reason
@@ -63,6 +68,21 @@ def _command_lines(body: str) -> list[str]:
         if fence is None and line.lower().startswith("/msreview"):
             out.append(line)
     return out
+
+
+def parse_review_command(body: str) -> ReviewCommand | None:
+    """Return ``"full"`` or ``"review"`` if ``body`` contains a review command line."""
+    found: ReviewCommand | None = None
+    for line in _command_lines(body):
+        match = _REVIEW_COMMAND.match(line)
+        if match is None:
+            continue
+        cmd = match.group("cmd").lower()
+        if cmd == "full":
+            return "full"
+        if cmd == "review":
+            found = "review"
+    return found
 
 
 def parse_dismiss_lines(body: str) -> list[DismissLine]:

@@ -199,6 +199,7 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
             full.reviewable,
             req.force,
             prior_fetchable=fetchable,
+            trigger_command=req.trigger_command,
         )
     if not full.reviewable and scope.scope == "carry_over":
         scope = ScopeDecision("full", None, [], nothing_to_review(full.excluded))

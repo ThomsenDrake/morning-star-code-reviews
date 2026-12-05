@@ -612,9 +612,26 @@ def _ci_settings(env: Mapping[str, str]) -> dict[str, Any]:
         _opt_int(get("WIND_DOWN_AFTER_MINUTES"), ENV_WIND_DOWN), deadline, ENV_WIND_DOWN
     )
     defer_dir = _opt_str(get("DEFER_PUBLISH_DIR"))
+    force = bool(_opt_bool(get("FORCE"), "force"))
+    comment_body = get("COMMENT_BODY")
+    comment_author = _opt_str(get("COMMENT_AUTHOR"))
+    raw_refresh = bool(_opt_bool(get("REFRESH"), "refresh"))
+    from morning_star_review.github.commands import parse_review_command
+
+    trigger_command = parse_review_command(comment_body) if comment_body else None
+    if trigger_command is not None:
+        refresh = False
+        trigger_author = comment_author
+    else:
+        refresh = raw_refresh
+        trigger_author = None
+        if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not force:
+            trigger_command = "review"
     return {
-        # An issue_comment run (a `/msreview` command): re-apply commands, no models.
-        "refresh": bool(_opt_bool(get("REFRESH"), "refresh")),
+        "refresh": refresh,
+        "force": force,
+        "trigger_command": trigger_command,
+        "trigger_author": trigger_author,
         "post": post,
         "fail_on": fail_on,
         "pr_url": pr_url,
@@ -752,13 +769,17 @@ def cmd_ci(env: dict[str, str] | os._Environ[str] | None = None) -> int:
             labels=s["labels"],
             suggestions=s["suggestions"],
         )
-        agent_python = resolve_agent_python(s["agent_python"], src, settings.agent_python)
+        agent_python = (
+            ""
+            if s["refresh"]
+            else resolve_agent_python(s["agent_python"], src, settings.agent_python)
+        )
         cfg = driver.DriverConfig(
             mode="ci",
             pr_url=s["pr_url"],
             expected_head_sha=s["head_sha"],
             post=s["post"],
-            force=False,
+            force=s["force"],
             overrides=overrides,
             policy=policy,
             run_label=s["run_label"],
@@ -773,6 +794,8 @@ def cmd_ci(env: dict[str, str] | os._Environ[str] | None = None) -> int:
             wind_down_after_s=s["wind_down_after_s"],
             defer_publish_dir=defer_dir,
             refresh=s["refresh"],
+            trigger_command=s["trigger_command"],
+            trigger_author=s["trigger_author"],
         )
         try:
             outcome, code = asyncio.run(driver.run_review(cfg, sec))

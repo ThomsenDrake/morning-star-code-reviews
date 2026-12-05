@@ -25,9 +25,12 @@ Mode = Literal["ci", "cli", "local"]
 Verdict = Literal["clean", "findings", "incomplete"]
 OutcomeStatus = Literal["posted", "report", "skipped", "superseded", "failed"]
 # not_reviewed: a refresh (``/msreview`` command) for a head commit without a review.
-SkipReason = Literal["closed", "draft", "superseded", "already_reviewed", "not_reviewed"]
+SkipReason = Literal[
+    "closed", "draft", "superseded", "already_reviewed", "not_reviewed", "unauthorized"
+]
 AnchorKind = Literal["inline", "snapped", "file", "outside"]
 Scope = Literal["full", "incremental", "carry_over"]
+TriggerCommand = Literal["review", "full"]
 PriorStatusValue = Literal["fixed", "still_open", "unsure"]
 FindingState = Literal["open", "fixed", "dismissed", "summary_only"]
 VerifyStatus = Literal["confirmed", "refuted", "uncertain"]
@@ -151,6 +154,8 @@ class ReviewRequest(Contract):
     force: bool = False  # bypass already_reviewed / closed / draft (never superseded)
     # Apply `/msreview` commands to the review of the current head; never runs a model.
     refresh: bool = False
+    trigger_command: TriggerCommand | None = None
+    trigger_author: str | None = Field(default=None, max_length=100)
     overrides: RunOverrides = Field(default_factory=RunOverrides)
     policy: OperatorPolicy
     run_label: str = Field(max_length=200)  # "gha:<repo>/<run_id>/<attempt>" or "cli:<rand>"

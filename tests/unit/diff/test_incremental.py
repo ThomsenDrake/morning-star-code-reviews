@@ -118,3 +118,13 @@ def test_force_wins_over_carry_over(h) -> None:
 )
 def test_major_version(version: str, key: str) -> None:
     assert major_version(version) == key
+
+
+def test_trigger_command_controls_scope(h) -> None:
+    cfg = h.make_cfg()
+    full = _decide(cfg, _prior(cfg), trigger_command="full")
+    assert full.scope == "full" and "requested" in full.reason
+    inc = _decide(cfg, _prior(cfg), trigger_command="review")
+    assert inc.scope == "incremental" and inc.diff_paths == ["src/b.py"]
+    carry = _decide(cfg, _prior(cfg), changed_since_prior=["uv.lock"], trigger_command="review")
+    assert carry.scope == "full" and "re-review" in carry.reason
