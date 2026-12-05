@@ -9,7 +9,7 @@ shape, numbered with head (RIGHT-side) line numbers, so they agree on coordinate
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 from morning_star_review.core.proc import run_git
@@ -18,6 +18,7 @@ __all__ = [
     "FilePatch",
     "Hunk",
     "changed_line_count",
+    "git_diff_patches",
     "local_patches",
     "parse_patch",
 ]
@@ -190,6 +191,34 @@ def _git_diff(repo_dir: str, args: list[str]) -> str:
     return run_git(repo_dir, ["diff", *args], timeout=_GIT_DIFF_TIMEOUT, check=True).stdout
 
 
+def git_diff_patches(repo_dir: str, diff_args: Sequence[str]) -> list[FilePatch]:
+    """Per-file patches from ``git diff`` with ``diff_args`` (commits, cached, or worktree)."""
+    raw = _raw_entries(_git_diff(repo_dir, ["--raw", "-z", *_DIFF_OPTS, *diff_args]))
+    if not raw:
+        return []
+    body = _git_diff(
+        repo_dir, ["-U3", "--src-prefix=a/", "--dst-prefix=b/", *_DIFF_OPTS, *diff_args]
+    )
+    sections = _split_sections(body)
+    widths = [2 if status == "changed" else 1 for status, _, _ in raw]
+    out: list[FilePatch] = []
+    if len(sections) == sum(widths):
+        i = 0
+        for (status, prev, path), width in zip(raw, widths, strict=True):
+            section = "\n".join(sections[i : i + width])
+            i += width
+            out.append(parse_patch(path, section, status, prev))
+        return out
+    for status, prev, path in raw:  # pragma: no cover - defensive
+        spec = [path] if prev is None else [prev, path]
+        section = _git_diff(
+            repo_dir,
+            ["-U3", "--src-prefix=a/", "--dst-prefix=b/", *_DIFF_OPTS, *diff_args, "--", *spec],
+        )
+        out.append(parse_patch(path, section, status, prev))
+    return out
+
+
 def local_patches(repo_dir: str, base: str, head: str, paths: list[str]) -> dict[str, FilePatch]:
     """Per-file patches from ``git diff -U3 -M base head`` for the files in ``paths``.
 
@@ -203,34 +232,4 @@ def local_patches(repo_dir: str, base: str, head: str, paths: list[str]) -> dict
     wanted = set(paths)
     if not wanted:
         return {}
-    raw = _raw_entries(_git_diff(repo_dir, ["--raw", "-z", *_DIFF_OPTS, base, head]))
-    if not raw:
-        return {}
-    body = _git_diff(
-        repo_dir, ["-U3", "--src-prefix=a/", "--dst-prefix=b/", *_DIFF_OPTS, base, head]
-    )
-    sections = _split_sections(body)
-    # Both commands walk the same diff queue, but `-p` prints a type change (file <->
-    # symlink or submodule) as two sections, a deletion then a creation.
-    widths = [2 if status == "changed" else 1 for status, _, _ in raw]
-    out: dict[str, FilePatch] = {}
-    if len(sections) == sum(widths):
-        i = 0
-        for (status, prev, path), width in zip(raw, widths, strict=True):
-            section = "\n".join(sections[i : i + width])
-            i += width
-            if path in wanted:
-                out[path] = parse_patch(path, section, status, prev)
-        return out
-    # Should not happen; fall back to one diff per wanted file so a parsing surprise
-    # costs time, not correctness.
-    for status, prev, path in raw:  # pragma: no cover - defensive
-        if path not in wanted:
-            continue
-        spec = [path] if prev is None else [prev, path]
-        section = _git_diff(
-            repo_dir,
-            ["-U3", "--src-prefix=a/", "--dst-prefix=b/", *_DIFF_OPTS, base, head, "--", *spec],
-        )
-        out[path] = parse_patch(path, section, status, prev)
-    return out
+    return {fp.path: fp for fp in git_diff_patches(repo_dir, [base, head]) if fp.path in wanted}

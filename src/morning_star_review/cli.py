@@ -107,6 +107,57 @@ def _add_review_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--wind-down-after-minutes", type=int, default=None, help=argparse.SUPPRESS)
 
 
+def _add_diff_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "ref_range",
+        nargs="?",
+        default=None,
+        help="git range (base..head, base...head, or base ref); omit for working tree vs HEAD",
+    )
+    p.add_argument("--staged", action="store_true", help="review staged changes vs HEAD")
+    p.add_argument("--repo", default=".", help="path inside the git repository (default: .)")
+    p.add_argument(
+        "--format",
+        choices=("markdown", "agent"),
+        default="markdown",
+        help="output format: human Markdown or coding-agent JSON",
+    )
+    p.add_argument("--preset", choices=PRESETS, default=None)
+    p.add_argument(
+        "--explorers", default=None, help="comma-separated explorer models (an ensemble)"
+    )
+    p.add_argument("--explorer-model", default=None, help="a single explorer model")
+    p.add_argument("--formatter-model", default=None)
+    p.add_argument("--effort", choices=EFFORTS, default=None, help="explorer reasoning effort")
+    verify = p.add_mutually_exclusive_group()
+    verify.add_argument("--verify", dest="verify", action="store_true", default=None)
+    verify.add_argument("--no-verify", dest="verify", action="store_false")
+    p.add_argument("--verifier-model", default=None)
+    p.add_argument("--verifier-effort", choices=EFFORTS, default=None)
+    p.add_argument("--max-cost-usd", type=float, default=None)
+    p.add_argument("--max-tool-calls", type=int, default=None)
+    p.add_argument("--explorer-minutes", type=int, default=None)
+    p.add_argument("--verifier-max-tool-calls", type=int, default=None)
+    p.add_argument("--verifier-minutes", type=int, default=None)
+    p.add_argument(
+        "--deadline-minutes",
+        type=int,
+        default=CLI_DEADLINE_MINUTES,
+        help=f"overall time limit ({MIN_DEADLINE_MINUTES}-{MAX_DEADLINE_MINUTES})",
+    )
+    p.add_argument("--out", default=None, help="optional directory to write report/JSON files")
+    p.add_argument(
+        "--trust-repo-config",
+        action="store_true",
+        help="let the repository's config choose models and budgets",
+    )
+    p.add_argument("--fail-on", choices=FAIL_ON, default=None)
+    p.add_argument("--no-suggestions", action="store_true", help="no suggestion blocks")
+    p.add_argument("--verbose", action="store_true")
+    p.add_argument("--keep-run-dir", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--agent-python", default=None, help=argparse.SUPPRESS)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="msreview",
@@ -116,6 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
     review = sub.add_parser("review", help="review one pull request")
     _add_review_options(review)
+    diff = sub.add_parser("diff", help="review a local git diff before opening a pull request")
+    _add_diff_options(diff)
     sub.add_parser("ci", help="run inside the GitHub Action (reads MSREVIEW_* variables)")
     sub.add_parser("ci-publish", help="the Action's publish step: post the review step's plan")
     doctor = sub.add_parser("doctor", help="check the key, Workflows access and the setup")
@@ -729,6 +782,70 @@ def _plan_exported(defer_dir: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
 
+def cmd_diff(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> int:
+    from morning_star_review import driver, local_diff
+    from morning_star_review.usersettings import load_mistral_key, load_user_settings
+
+    src = os.environ if env is None else env
+    settings = load_user_settings(src)
+    if args.staged and args.ref_range:
+        raise UsageError("cannot combine --staged with a revision range")
+    if args.out and Path(args.out).expanduser().is_symlink():
+        raise UsageError(f"--out {args.out} is a symbolic link; pass the directory it points to")
+    out_dir = Path(args.out).expanduser().resolve() if args.out else None
+    repo_path = Path(args.repo).expanduser().resolve()
+    driver.prepare_process_env(telemetry=False, verbose=args.verbose)
+    overrides = build_overrides(
+        preset=args.preset,
+        explorers=_csv(args.explorers),
+        explorer_model=_opt_str(args.explorer_model),
+        formatter_model=_opt_str(args.formatter_model),
+        explorer_effort=args.effort,
+        verify=args.verify,
+        verifier_model=_opt_str(args.verifier_model),
+        verifier_effort=args.verifier_effort,
+        max_cost_usd=args.max_cost_usd if args.max_cost_usd is not None else settings.max_cost_usd,
+        max_tool_calls=args.max_tool_calls,
+        explorer_minutes=args.explorer_minutes,
+        verifier_max_tool_calls=args.verifier_max_tool_calls,
+        verifier_minutes=args.verifier_minutes,
+    )
+    policy = build_policy(
+        trust_repo_config=args.trust_repo_config,
+        overrides=overrides,
+        allowed_models=settings.allowed_models,
+        labels=False,
+        checks=False,
+        suggestions=not args.no_suggestions,
+        default_preset=settings.preset,
+    )
+    agent_python = resolve_agent_python(args.agent_python, src, settings.agent_python)
+    deadline = check_deadline(args.deadline_minutes, "--deadline-minutes")
+    key = load_mistral_key(src, settings)
+    fail_on = args.fail_on or settings.fail_on or "never"
+    if fail_on not in FAIL_ON:
+        raise UsageError(f"fail-on must be one of {', '.join(FAIL_ON)}")
+    cfg = local_diff.LocalDiffConfig(
+        repo_path=repo_path,
+        ref_range=args.ref_range,
+        staged=args.staged,
+        overrides=overrides,
+        policy=policy,
+        agent_python=agent_python,
+        deadline_s=deadline * 60,
+        fail_on=fail_on,
+        out_dir=out_dir,
+        keep_run_dir=args.keep_run_dir,
+        verbose=args.verbose,
+    )
+    result, code = asyncio.run(local_diff.run_local_diff(cfg, key))
+    if args.format == "agent":
+        print(json.dumps(local_diff.agent_payload(result), ensure_ascii=False))
+    else:
+        print(local_diff.format_markdown(result), end="")
+    return int(code)
+
+
 def cmd_ci(env: dict[str, str] | os._Environ[str] | None = None) -> int:
     """``msreview ci``: the Action's entry point (environment contract of DESIGN 10.2)."""
     from morning_star_review import driver, outputs
@@ -921,6 +1038,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "review":
             return cmd_review(args)
+        if args.command == "diff":
+            return cmd_diff(args)
         if args.command == "ci":
             return cmd_ci()
         if args.command == "ci-publish":
