@@ -72,7 +72,7 @@ earlier than without it, so that the verifier always gets its window: see
 
 ### On/off switches
 
-- `labels` and `suggestions` are on only when **both** the operator (Action input or
+- `labels`, `checks` and `suggestions` are on only when **both** the operator (Action input or
   CLI flag) and the repository file leave them on. Either side can turn them off.
 - Drafts are reviewed when **either** `review.drafts: true` in the file or the
   Action input `review-drafts: "true"` is set. The CLI's `--force` also reviews drafts,
@@ -102,13 +102,13 @@ version: 1                       # the only supported version
 preset: best                     # best | balanced | single | fast | mistral
 
 models:                          # replace one role's model
-  explorer: zai-glm-5-3          # a single explorer (no ensemble)
+  explorer: zai-glm-5-4          # a single explorer (no ensemble)
   verifier: mistral-large-4
   formatter: mistral-large-4
 
 ensemble:
   explorers:                     # 1-5 distinct models; wins over models.explorer
-    - zai-glm-5-3
+    - zai-glm-5-4
     - mistral-large-4
 
 verify:
@@ -130,6 +130,8 @@ budgets:                         # can only LOWER the defaults
 review:
   drafts: false                  # review draft PRs
   incremental: true              # review only what changed since the last reviewed commit
+  incremental_preset: fast       # optional faster preset for small incremental pushes
+  incremental_max_lines: 300     # max changed lines in an incremental push to use incremental_preset
   inline_min_severity: medium    # critical | high | medium | low: lowest severity posted inline
   max_inline_comments: 15        # 0-25 new inline comments per review
   author_may_dismiss: true       # may the PR author dismiss findings (thread or command)?
@@ -148,6 +150,7 @@ summary:
   show_usage: true               # the "Run details" block (models, tokens, cost)
 
 labels: true                     # keep one msreview: ready to merge | findings | incomplete label
+checks: true                     # publish a "Morning Star Code Review" GitHub Check Run
 suggestions: true                # validated suggestion blocks in inline comments
 
 context:
@@ -167,6 +170,8 @@ context:
 | `budgets.*` | whole numbers ≥ 1 (`max_cost_usd`: a number > 0; `inline_diff_chars`: ≥ 0) | see [Budgets](#budgets) | Can only lower |
 | `review.drafts` | bool | `false` | |
 | `review.incremental` | bool | `true` | When `false`, every push is reviewed in full |
+| `review.incremental_preset` | preset name | unset | Optional lighter preset (e.g. `fast`, `balanced`, `single`) for small incremental pushes; ignored when untrusted or when the run sets an explicit preset |
+| `review.incremental_max_lines` | 0-50,000 | `300` | Incremental pushes with at most this many changed lines use `review.incremental_preset` when set |
 | `review.inline_min_severity` | `critical` \| `high` \| `medium` \| `low` | `medium` | Findings below this severity are listed only in the summary |
 | `review.max_inline_comments` | 0-25 | 15 | Extra findings are listed in the summary |
 | `review.author_may_dismiss` | bool | `true` | Dismissing (resolving a thread, or `/msreview dismiss`) needs write access. If `false`, the PR author cannot dismiss even with write access |

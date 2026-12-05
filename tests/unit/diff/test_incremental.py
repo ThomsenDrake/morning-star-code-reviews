@@ -74,7 +74,6 @@ def test_carry_over_when_no_reviewable_file_changed(h) -> None:
         ({"compare_status": None}, "unknown"),
         ({"compare_status": "identical"}, "already reviewed"),
         ({"compare_status": "behind"}, "behind; force push"),
-        ({"merges": True}, "merge commits"),
         ({"changed_since_prior": None}, "unknown"),
         ({"changed_since_prior": [f"f{i}" for i in range(301)]}, "300"),
         ({"prior_fetchable": False}, "no longer available"),
@@ -88,6 +87,31 @@ def test_full_when_a_condition_fails(h, change: dict[str, Any], reason_part: str
     assert d.since_sha is None
     assert d.diff_paths == REVIEWABLE
     assert reason_part in d.reason
+
+
+def test_merge_sync_stays_incremental_or_carries_over(h) -> None:
+    cfg = h.make_cfg()
+    unrelated = [f"main/other_{i}.py" for i in range(350)]
+    inc = _decide(cfg, _prior(cfg), merges=True, changed_since_prior=[*unrelated, "src/b.py"])
+    assert inc.scope == "incremental"
+    assert inc.since_sha == PRIOR_HEAD
+    assert inc.diff_paths == ["src/b.py"]
+    assert "after merge" in inc.reason
+
+    carry = _decide(cfg, _prior(cfg), merges=True, changed_since_prior=unrelated)
+    assert carry.scope == "carry_over"
+    assert carry.diff_paths == []
+    assert "merge sync" in carry.reason
+
+    huge_pr = [f"src/f{i}.py" for i in range(301)]
+    too_many = _decide(
+        cfg,
+        _prior(cfg),
+        merges=True,
+        reviewable=huge_pr,
+        changed_since_prior=huge_pr,
+    )
+    assert too_many.scope == "full" and "300" in too_many.reason
 
 
 def test_full_without_prior_or_when_prior_incomplete(h) -> None:

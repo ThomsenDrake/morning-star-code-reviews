@@ -775,3 +775,20 @@ def test_bad_implicit_scalars_fall_back_instead_of_raising(text: str) -> None:
     cfg, source, warnings = load_repo_config(text)
     assert cfg is None and source == "invalid_fell_back"
     assert warnings and "bad value" in warnings[0]
+
+
+def test_incremental_preset_resolves_when_trusted_and_ignored_when_untrusted() -> None:
+    text = "preset: best\nreview:\n  incremental_preset: fast\n  incremental_max_lines: 150\n"
+    cfg, warnings = resolve(repo(text), RunOverrides(), trusted())
+    assert warnings == []
+    assert cfg.incremental_roles is not None
+    assert cfg.incremental_roles.explorer_model == "zai-glm-5-3-flash"
+    assert not cfg.incremental_roles.ensemble
+    assert cfg.incremental_max_lines == 150
+
+    untrusted_cfg, untrusted_warnings = resolve(repo(text), RunOverrides(), untrusted())
+    assert untrusted_cfg.incremental_roles is None
+    assert any("review.incremental_preset" in w for w in untrusted_warnings)
+
+    explicit_cfg, _ = resolve(repo(text), RunOverrides(preset="balanced"), trusted())
+    assert explicit_cfg.incremental_roles is None

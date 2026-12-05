@@ -116,6 +116,8 @@ class RepoPathInstruction(Contract):
 class RepoReview(Contract):
     drafts: bool = False
     incremental: bool = True
+    incremental_preset: PresetName | None = None
+    incremental_max_lines: int = Field(default=300, ge=0, le=50_000)
     inline_min_severity: Severity = "medium"
     max_inline_comments: int = Field(default=15, ge=0, le=25)
     author_may_dismiss: bool = True
@@ -258,7 +260,10 @@ _MODEL_SETTINGS = ("models", "reasoning_effort", "ensemble", "verify")
 
 def _ignored_spend_settings(repo: RepoConfig) -> list[str]:
     defaults = RepoConfig()
-    return [name for name in _SPEND_SETTINGS if getattr(repo, name) != getattr(defaults, name)]
+    out = [name for name in _SPEND_SETTINGS if getattr(repo, name) != getattr(defaults, name)]
+    if repo.review.incremental_preset is not None:
+        out.append("review.incremental_preset")
+    return out
 
 
 # Untrusted repository settings that could steer or empty the review itself: skip every
@@ -595,6 +600,29 @@ def resolve(
         extra_explorers=explorers[1:],
         verifier=verifier,
     )
+    incremental_roles: ResolvedRoles | None = None
+    if spend.review.incremental_preset is not None and overrides.preset is None:
+        inc_preset = spend.review.incremental_preset
+        empty_spend = RepoConfig()
+        empty_overrides = RunOverrides()
+        inc_explorers = _resolve_explorers(
+            inc_preset, empty_spend, empty_overrides, policy, warnings
+        )
+        inc_primary = inc_explorers[0]
+        inc_verifier = _resolve_verifier(
+            inc_preset, empty_spend, empty_overrides, policy, inc_primary, warnings
+        )
+        inc_formatter = _resolve_formatter(
+            inc_preset, empty_spend, empty_overrides, policy, inc_primary, warnings
+        )
+        incremental_roles = ResolvedRoles(
+            explorer_model=inc_primary.model,
+            explorer_effort=inc_primary.effort,
+            formatter_model=inc_formatter.model,
+            formatter_effort=inc_formatter.effort,
+            extra_explorers=inc_explorers[1:],
+            verifier=inc_verifier,
+        )
     budgets = _resolve_budgets(spend.budgets, overrides, policy, warnings)
     review, exclude = file.review, list(file.exclude)
     if repo is not None and not trusted:
@@ -606,6 +634,8 @@ def resolve(
         max_inline_comments=review.max_inline_comments,
         review_drafts=review.drafts or policy.review_drafts,
         incremental=review.incremental,
+        incremental_roles=incremental_roles,
+        incremental_max_lines=review.incremental_max_lines,
         author_may_dismiss=review.author_may_dismiss,
         blocking_severity=review.blocking_severity,
         instructions=review.instructions,

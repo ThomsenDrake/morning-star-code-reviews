@@ -227,6 +227,16 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
         defs = related.collect(repo_dir, ranked, {f.path for f in files})
     write_json_atomic(run_dir / RELATED_JSON, related.dump_related(defs))
 
+    run_roles = cfg.roles
+    if (
+        scope.scope == "incremental"
+        and cfg.incremental_roles is not None
+        and inc_patches is not None
+    ):
+        inc_lines = sum(p.added + p.removed for p in inc_patches.values())
+        if inc_lines <= cfg.incremental_max_lines:
+            run_roles = cfg.incremental_roles
+
     priors = list(prior.findings) if prior is not None else []
     if no_models:
         prompt = ""  # no model call: nothing (more) that needs a review
@@ -256,7 +266,7 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
         anchors_sha256=anchors_sha,
         prior_for_prompt=[p.id for p in prompt_priors(priors)],
         partial_reason=(prompt_plan.partial_reason or "")[:500] or None,
-        roles=cfg.roles,
+        roles=run_roles,
         budgets=cfg.budgets,
         boundary=boundary,
     )

@@ -253,6 +253,8 @@ class ResolvedConfig(Contract):
     max_inline_comments: int = Field(default=15, ge=0, le=25)
     review_drafts: bool = False
     incremental: bool = True
+    incremental_roles: ResolvedRoles | None = None
+    incremental_max_lines: int = Field(default=300, ge=0, le=50_000)
     author_may_dismiss: bool = True
     # Open findings at or above this severity keep the PR from being ready to merge.
     blocking_severity: Severity = "medium"

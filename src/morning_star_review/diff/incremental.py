@@ -66,13 +66,11 @@ def _blocker(
     if compare_status != "ahead":
         what = compare_status or "unknown"
         return f"the head is not a descendant of the reviewed commit ({what}; force push?)"
-    if merges:
-        return "merge commits since the previous review"
     if not prior_fetchable:
         return "the previously reviewed commit is no longer available"
     if changed_since_prior is None:
         return "the files changed since the previous review are unknown"
-    if len(changed_since_prior) > MAX_INCREMENTAL_FILES:
+    if not merges and len(changed_since_prior) > MAX_INCREMENTAL_FILES:
         return f"more than {MAX_INCREMENTAL_FILES} files changed since the previous review"
     return None
 
@@ -109,18 +107,25 @@ def decide_scope(
     sha7 = prior.head_sha[:7]
     changed = set(changed_since_prior)
     diff_paths = [p for p in reviewable if p in changed]
+    if len(diff_paths) > MAX_INCREMENTAL_FILES:
+        return _full(
+            reviewable,
+            f"more than {MAX_INCREMENTAL_FILES} files changed since the previous review",
+        )
     if not diff_paths:
         if trigger_command == "review":
             return _full(reviewable, "a re-review was requested")
+        suffix = " (merge sync)" if merges else ""
         return ScopeDecision(
             scope="carry_over",
             since_sha=prior.head_sha,
             diff_paths=[],
-            reason=f"no reviewable changes since {sha7}",
+            reason=f"no reviewable changes since {sha7}{suffix}",
         )
+    suffix = " (after merge)" if merges else ""
     return ScopeDecision(
         scope="incremental",
         since_sha=prior.head_sha,
         diff_paths=diff_paths,
-        reason=f"{len(diff_paths)} reviewable files changed since {sha7}",
+        reason=f"{len(diff_paths)} reviewable files changed since {sha7}{suffix}",
     )

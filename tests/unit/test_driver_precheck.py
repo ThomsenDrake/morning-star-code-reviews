@@ -172,7 +172,11 @@ async def test_skip_starts_no_worker_and_no_execution(
     assert outcome.head_sha == HEAD and outcome.pr_url == PR
     assert w.starts == 0 and p.started == [] and p.terminated == []
     assert [c[0] for c in p.calls] == ["whoami"]  # no deployment read, no start
-    assert fake.writes == []
+    if change.get("draft"):
+        assert fake.writes == [("POST", "/repos/octo-org/widgets/check-runs")]
+        assert fake.check_runs[0]["conclusion"] == "skipped"
+    else:
+        assert fake.writes == []
 
 
 async def test_already_reviewed_head_starts_no_worker(fake: FakeGitHub, tmp_path: Path) -> None:
