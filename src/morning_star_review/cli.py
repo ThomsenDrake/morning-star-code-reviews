@@ -408,7 +408,7 @@ def read_token_from(mode: str, env: Mapping[str, str]) -> str | None:
 def resolve_agent_python(
     explicit: str | None, env: Mapping[str, str], configured: str | None
 ) -> str:
-    """The agent environment's python: flag, env, config file, then the setup default."""
+    """The agent interpreter: flag, env, config file, else the current Python."""
     from morning_star_review.usersettings import ENV_AGENT_PYTHON, default_agent_python
 
     for candidate in (explicit, env.get(ENV_AGENT_PYTHON), configured):
@@ -419,9 +419,7 @@ def resolve_agent_python(
             return str(path)
     default = default_agent_python(env)
     if not default.exists():
-        raise UsageError(
-            f"the agent environment is not installed; run `msreview setup` (expected {default})"
-        )
+        raise UsageError(f"the agent python {default} does not exist")
     return str(default)
 
 

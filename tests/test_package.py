@@ -30,6 +30,5 @@ def test_base_dependencies_never_pull_workflow_plugin_extras() -> None:
     base = [r for r in requires if "extra ==" not in r]
     workflows = [r for r in base if r.startswith("mistralai-workflows")]
     assert workflows == ["mistralai-workflows==3.19.0"]
-    assert not any("mistralai-agents" in r for r in base)
-    agent_extra = [r for r in requires if "extra == 'agent'" in r]
-    assert agent_extra == ["mistralai-agents==1.1.3; extra == 'agent'"]
+    assert not any("mistralai-agents" in r for r in requires)
+    assert not any("mistralai-vibe" in r for r in requires)

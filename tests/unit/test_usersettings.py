@@ -92,9 +92,6 @@ def test_paths(tmp_path: Path) -> None:
     assert config_path({**env, "MSREVIEW_CONFIG": "/x/c.toml"}) == Path("/x/c.toml")
     assert cache_dir(env) == tmp_path / ".cache" / "morning-star-review"
     assert cache_dir({**env, "XDG_CACHE_HOME": "/xdg"}) == Path("/xdg/morning-star-review")
-    assert default_agent_python(env).parts[-3:] == (
-        default_agent_python(env).parts[-3],
-        "bin",
-        "python",
-    )
-    assert default_agent_python(env).parts[-3].startswith("agent-")
+    import sys
+
+    assert default_agent_python(env) == Path(sys.executable)

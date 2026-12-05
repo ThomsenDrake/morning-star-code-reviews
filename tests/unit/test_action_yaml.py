@@ -425,7 +425,7 @@ def test_release_has_no_pypi_publish() -> None:
 def test_ci_has_a_dry_run_of_both_environments() -> None:
     job = load(CI)["jobs"]["action-dry-run"]
     script = "\n".join(s.get("run", "") for s in job["steps"])
-    assert "--extra agent" in script and 'msreview" --version' in script
+    assert 'msreview" --version' in script and "import morning_star_review.agent" in script
 
 
 @pytest.mark.skipif(shutil.which("actionlint") is None, reason="actionlint not installed")

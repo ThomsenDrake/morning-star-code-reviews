@@ -12,14 +12,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from mistralai import agents
-from mistralai.agents import testing
 
-from morning_star_review.agent import hooks, ratelimit, runner
+from morning_star_review.agent import hooks, ratelimit, runner, runtime
 from morning_star_review.core.contract import FormatterDraft, RunLimits
 from morning_star_review.core.runclock import RUN_DEADLINE_STOP
 
-from .conftest import NOTES_ONE, FakeTime, JobKit, budgets, candidate, flaky_model
+from .conftest import NOTES_ONE, FakeTime, JobKit, budgets, candidate, flaky_model, testing
 
 VERDICTS = """VERDICT c1
 status: confirmed
@@ -149,32 +147,15 @@ async def test_verifier_stopped_by_the_run_limit_says_so(kit: JobKit, fake_time:
 
 
 class _SlowSession:
-    """A session whose turn runs until it is interrupted (the clock moves per poll)."""
+    """A session whose turn runs until its deadline elapses."""
 
     def __init__(self, fake_time: FakeTime) -> None:
         self.fake_time = fake_time
-        self.interrupted = False
 
-    def _running(self) -> Any:
-        return agents.Running(session_id="s", turn_id="t", cursor="c", text=None)
-
-    async def run(self, content: str, timeout: float) -> Any:
-        self.fake_time.now += timeout
-        return self._running()
-
-    def turn(self, turn_id: str) -> _SlowSession:
-        return self
-
-    async def result(self, timeout: float, after: Any = None) -> Any:
-        if self.interrupted:
-            return agents.Interrupted(
-                session_id="s", turn_id="t", cursor="c", text=None, cause="user"
-            )
-        self.fake_time.now += timeout
-        return self._running()
-
-    async def interrupt(self) -> None:
-        self.interrupted = True
+    async def run(self, content: str, *, m: Any, end: Any, is_retry: bool = False) -> Any:
+        del content, m, is_retry
+        self.fake_time.now = max(self.fake_time.now, end())
+        return runtime.TurnInterrupted("timeout")
 
 
 @pytest.mark.parametrize(("stop_after", "reason"), [(100.0, RUN_DEADLINE_STOP), (None, "timeout")])

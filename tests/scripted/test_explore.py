@@ -5,12 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from mistralai.agents import testing
-
 from morning_star_review.agent import runner
 from morning_star_review.core.notes import parse_notes
 
-from .conftest import NOTES_ONE, JobKit, ReadJson, usage_model
+from .conftest import NOTES_ONE, JobKit, ReadJson, testing, usage_model
 
 
 async def test_happy_path_records_coverage_and_completes(kit: JobKit, read_json: ReadJson) -> None:
@@ -185,13 +183,13 @@ async def test_iteration_limit_leads_to_rescue(kit: JobKit) -> None:
 
 
 async def test_output_limit_is_rescued_with_a_short_answer(kit: JobKit) -> None:
-    """The SDK retries cut-off replies itself; post_llm_call sees only the last one."""
+    """A reply cut off at the output limit immediately triggers a short rescue turn."""
     job_dir = kit.make("explore")
     cut = ("length", "FINDING\nfile: shop/service.py\nline: 5\nwhy: very long")
     model = usage_model(
         [
             testing.call("read_repo_file", path="shop/money.py"),
-            *([cut] * 7),
+            cut,
             testing.reply(NOTES_ONE),
         ]
     )
@@ -200,8 +198,7 @@ async def test_output_limit_is_rescued_with_a_short_answer(kit: JobKit) -> None:
     assert result.rescued is True
     assert "length" in result.exhausted_by
     assert result.complete is True
-    # 1 tool call reply + 7 cut-off replies + 1 rescue reply; all counted as model calls
-    assert result.usage.llm_calls == 9
+    assert result.usage.llm_calls == 3
 
 
 async def test_empty_answer_without_tools_is_incomplete(kit: JobKit) -> None:
@@ -251,7 +248,7 @@ def test_build_explorer_shape(kit: JobKit, tmp_path: Path) -> None:
     assert agent.reasoning_effort == "high"
     assert agent.auto_compact_threshold == 200_000
     assert agent.max_iterations == job.budgets.max_llm_calls + 4
-    assert agent.tool_errors == "hide"
+    assert len(agent.tool_schemas) == 5
     default = runner.build_explorer(job.model_copy(update={"effort": "default"}))
     assert default.reasoning_effort is None
 

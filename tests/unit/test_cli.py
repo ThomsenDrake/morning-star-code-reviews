@@ -169,8 +169,9 @@ def test_read_token_modes() -> None:
 
 
 def test_agent_python_resolution(tmp_path: Path) -> None:
-    with pytest.raises(cli.UsageError, match="msreview setup"):
-        cli.resolve_agent_python(None, {"HOME": str(tmp_path)}, None)
+    import sys
+
+    assert cli.resolve_agent_python(None, {"HOME": str(tmp_path)}, None) == sys.executable
     with pytest.raises(cli.UsageError, match="does not exist"):
         cli.resolve_agent_python(str(tmp_path / "nope"), {}, None)
     py = tmp_path / "py"
