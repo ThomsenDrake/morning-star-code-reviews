@@ -15,7 +15,7 @@ from morning_star_review.core.contract import ReviewRequest, RunOverrides
 
 pytestmark = pytest.mark.timeout(120)
 
-GLM, LARGE, DEEPSEEK = "zai-glm-5-3", "mistral-large-4", "deepseek-v4-1-flash-1017"
+GLM, LARGE, DEEPSEEK = "zai-glm-5-4", "mistral-large-4", "deepseek-v4-1-flash-1017"
 FLASH = "zai-glm-5-3-flash"
 OPENED = ["app/db.py", "app/service.py"]
 

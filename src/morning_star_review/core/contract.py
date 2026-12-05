@@ -25,9 +25,12 @@ Mode = Literal["ci", "cli", "local"]
 Verdict = Literal["clean", "findings", "incomplete"]
 OutcomeStatus = Literal["posted", "report", "skipped", "superseded", "failed"]
 # not_reviewed: a refresh (``/msreview`` command) for a head commit without a review.
-SkipReason = Literal["closed", "draft", "superseded", "already_reviewed", "not_reviewed"]
+SkipReason = Literal[
+    "closed", "draft", "superseded", "already_reviewed", "not_reviewed", "unauthorized"
+]
 AnchorKind = Literal["inline", "snapped", "file", "outside"]
 Scope = Literal["full", "incremental", "carry_over"]
+TriggerCommand = Literal["review", "full"]
 PriorStatusValue = Literal["fixed", "still_open", "unsure"]
 FindingState = Literal["open", "fixed", "dismissed", "summary_only"]
 VerifyStatus = Literal["confirmed", "refuted", "uncertain"]
@@ -53,6 +56,7 @@ SEVERITY_ORDER: dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low": 
 """Lower rank = more severe. Use with ``severity_at_least``."""
 
 DEFAULT_ALLOWED_MODELS: tuple[str, ...] = (
+    "zai-glm-5-4",
     "zai-glm-5-3",
     "mistral-large-4",
     "zai-glm-5-3-flash",
@@ -112,6 +116,7 @@ class OperatorPolicy(Contract):
     verifier_tool_calls_cap: int = Field(default=30, ge=1, le=200)
     verifier_minutes_cap: int = Field(default=8, ge=1, le=25)
     labels: bool = True  # Action input `labels`; the repo file can only turn labels off
+    checks: bool = True  # Action input `checks`; the repo file can only turn checks off
     suggestions: bool = True  # Action input `suggestions`; the repo file can only turn them off
     # The operator's default preset (CLI user config ``[defaults] preset``). Not an explicit
     # run preset: a trusted repository file's preset and model settings win over it.
@@ -150,6 +155,8 @@ class ReviewRequest(Contract):
     force: bool = False  # bypass already_reviewed / closed / draft (never superseded)
     # Apply `/msreview` commands to the review of the current head; never runs a model.
     refresh: bool = False
+    trigger_command: TriggerCommand | None = None
+    trigger_author: str | None = Field(default=None, max_length=100)
     overrides: RunOverrides = Field(default_factory=RunOverrides)
     policy: OperatorPolicy
     run_label: str = Field(max_length=200)  # "gha:<repo>/<run_id>/<attempt>" or "cli:<rand>"
@@ -246,6 +253,8 @@ class ResolvedConfig(Contract):
     max_inline_comments: int = Field(default=15, ge=0, le=25)
     review_drafts: bool = False
     incremental: bool = True
+    incremental_roles: ResolvedRoles | None = None
+    incremental_max_lines: int = Field(default=300, ge=0, le=50_000)
     author_may_dismiss: bool = True
     # Open findings at or above this severity keep the PR from being ready to merge.
     blocking_severity: Severity = "medium"
@@ -255,6 +264,7 @@ class ResolvedConfig(Contract):
     show_usage: bool = True
     preset: PresetName | None = None  # informational: the preset the roles started from
     labels: bool = True
+    checks: bool = True
     suggestions: bool = True
     related_definitions: bool = True
     # sha256 over the settings that change what a review finds; budgets, labels, the
@@ -348,6 +358,7 @@ class PriorFinding(Contract):
     fixed_in: str | None = Field(default=None, max_length=64)  # head sha that fixed it
     dismissed_by: str | None = Field(default=None, max_length=100)
     dismiss_reason: str | None = Field(default=None, max_length=200)
+    context_hash: str | None = Field(default=None, max_length=32)
 
 
 class PriorState(Contract):
@@ -442,7 +453,8 @@ class AnchorMap(Contract):
     """Written to anchors.json; not a payload."""
 
     files: dict[str, AnchorFile]
-    renamed_from: dict[str, str]  # old path -> new path
+    renamed_from: dict[str, str]
+    incremental_hunks: dict[str, list[tuple[int, int]]] = Field(default_factory=dict)
 
 
 class ExcludedFile(Contract):
@@ -734,6 +746,7 @@ class AgentJob(Contract):
     budgets: AgentBudgets
     price_in_per_m: float = Field(ge=0)
     price_out_per_m: float = Field(ge=0)
+    price_cached_in_per_m: float | None = Field(default=None, ge=0)
     changed_files: list[ChangedFileRef]
     meter_path: str
     coverage_path: str

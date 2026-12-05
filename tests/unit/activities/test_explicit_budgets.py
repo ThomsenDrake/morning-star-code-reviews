@@ -75,10 +75,10 @@ def test_explicit_budget_above_the_hard_maximum_is_refused() -> None:
 @pytest.mark.parametrize(
     ("flags", "expected"),
     [
-        (("--preset", "best"), {"zai-glm-5-3": 60, "mistral-large-4": 60,
+        (("--preset", "best"), {"zai-glm-5-4": 60, "mistral-large-4": 60,
                                 "deepseek-v4-1-flash-1017": 60}),
         (("--preset", "fast"), {"zai-glm-5-3-flash": 25}),
-        (("--preset", "single"), {"zai-glm-5-3": 60}),
+        (("--preset", "single"), {"zai-glm-5-4": 60}),
         (("--preset", "single", "--explorer-model", "deepseek-v4-1-flash-1017"),
          {"deepseek-v4-1-flash-1017": 25}),
     ],
@@ -98,8 +98,7 @@ def test_flash_verifier_default_and_explicit() -> None:
     cfg, _ = _cli_config(*flags, "--verifier-max-tool-calls", "30")
     assert cfg.budgets.explicit == ("verifier_max_tool_calls",)
     assert verifier_tool_calls(cfg.budgets, "zai-glm-5-3-flash") == 30
-    # The explorer budget stays implicit when only the verifier's is set.
-    assert _explorer_calls(cfg) == {"zai-glm-5-3": 60}
+    assert _explorer_calls(cfg) == {"zai-glm-5-4": 60}
 
 
 def test_trusted_repository_budget_is_explicit() -> None:

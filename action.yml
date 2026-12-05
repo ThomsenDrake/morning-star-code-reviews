@@ -82,7 +82,7 @@ inputs:
   allowed-models:
     description: Comma-separated models the run may use.
     required: false
-    default: "zai-glm-5-3,mistral-large-4,zai-glm-5-3-flash,deepseek-v4-1-flash-1017"
+    default: "zai-glm-5-4,zai-glm-5-3,mistral-large-4,zai-glm-5-3-flash,deepseek-v4-1-flash-1017"
   review-drafts:
     description: "true | false: review draft pull requests."
     required: false
@@ -91,6 +91,12 @@ inputs:
     description: >-
       true | false: keep one status label on the PR (msreview: ready to merge /
       findings / incomplete). Needs Issues: write on the App.
+    required: false
+    default: "true"
+  checks:
+    description: >-
+      true | false: publish a "Morning Star Code Review" GitHub Check Run on the head
+      commit. Needs Checks: write on the App (gracefully skipped when not granted).
     required: false
     default: "true"
   suggestions:
@@ -128,6 +134,12 @@ inputs:
       "msreview: safe-to-review", so every new push needs a fresh approval).
     required: false
     default: ""
+  force:
+    description: >-
+      true | false: force a full review even if the head commit was already reviewed
+      or the pull request is a draft.
+    required: false
+    default: "false"
 
 outputs:
   status:
@@ -183,13 +195,19 @@ runs:
       shell: bash
       env:
         UV_NO_CONFIG: "1"
+        MSREVIEW_EVENT_NAME: ${{ github.event_name }}
+        MSREVIEW_COMMENT_BODY: ${{ github.event.comment.body }}
       run: |
         set -euo pipefail
         unset UV_INDEX_URL UV_DEFAULT_INDEX UV_EXTRA_INDEX_URL UV_INDEX_STRATEGY PIP_INDEX_URL
         UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-worker" \
           uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable
-        UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-agent" \
-          uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable --extra agent
+        if [ "$MSREVIEW_EVENT_NAME" != "issue_comment" ] || \
+          "$RUNNER_TEMP/msreview/venv-worker/bin/python" -c \
+          'import os, sys; from morning_star_review.github.commands import parse_review_command; sys.exit(0 if parse_review_command(os.environ.get("MSREVIEW_COMMENT_BODY", "")) else 1)'; then
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-agent" \
+            uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable --extra agent
+        fi
 
     - id: review
       shell: bash
@@ -209,8 +227,12 @@ runs:
         MSREVIEW_PR_URL: >-
           ${{ inputs.pr-url || github.event.pull_request.html_url ||
           github.event.issue.pull_request.html_url }}
-        # A `/msreview` command comment: re-apply the commands, never run a model.
+        # A `/msreview dismiss` comment refreshes without running models; `/msreview review`
+        # and `/msreview full` clear refresh and run a review.
         MSREVIEW_REFRESH: ${{ github.event_name == 'issue_comment' }}
+        MSREVIEW_COMMENT_BODY: ${{ github.event.comment.body }}
+        MSREVIEW_COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+        MSREVIEW_FORCE: ${{ inputs.force }}
         # The event's head SHA only binds the run when the run reviews the event's PR.
         MSREVIEW_HEAD_SHA: >-
           ${{ inputs.expected-head-sha || ((inputs.pr-url == '' ||
@@ -234,6 +256,7 @@ runs:
         MSREVIEW_ALLOWED_MODELS: ${{ inputs.allowed-models }}
         MSREVIEW_REVIEW_DRAFTS: ${{ inputs.review-drafts }}
         MSREVIEW_LABELS: ${{ inputs.labels }}
+        MSREVIEW_CHECKS: ${{ inputs.checks }}
         MSREVIEW_SUGGESTIONS: ${{ inputs.suggestions }}
         MSREVIEW_FAIL_ON: ${{ inputs.fail-on }}
         MSREVIEW_DEADLINE_MINUTES: ${{ inputs.deadline-minutes }}
@@ -264,14 +287,32 @@ runs:
         permission-contents: read
         permission-pull-requests: write
         permission-issues: ${{ inputs.labels == 'true' && 'write' || '' }}
+        permission-checks: ${{ inputs.checks == 'true' && 'write' || '' }}
+
+    # Fallback when the App does not yet have Checks: write granted on the installation:
+    # mint the write token without permission-checks so posting still succeeds.
+    - id: token-write-fallback
+      if: ${{ always() && steps.token-write.outcome == 'failure' && inputs.checks == 'true' && inputs.client-id != '' && inputs.app-private-key != '' && inputs.post != 'never' }}
+      continue-on-error: true
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ github.event.repository.name }}
+        permission-contents: read
+        permission-pull-requests: write
+        permission-issues: ${{ inputs.labels == 'true' && 'write' || '' }}
 
     - id: publish
       if: ${{ always() && inputs.client-id != '' && inputs.app-private-key != '' && inputs.post != 'never' }}
       shell: bash
       env:
-        MSREVIEW_GITHUB_TOKEN: ${{ steps.token-write.outputs.token }}
-        MSREVIEW_APP_SLUG: ${{ steps.token-write.outputs.app-slug }}
-        MSREVIEW_TOKEN_STEP: ${{ steps.token-write.outcome || 'skipped' }}
+        MSREVIEW_GITHUB_TOKEN: ${{ steps.token-write.outputs.token || steps.token-write-fallback.outputs.token }}
+        MSREVIEW_APP_SLUG: ${{ steps.token-write.outputs.app-slug || steps.token-write-fallback.outputs.app-slug }}
+        MSREVIEW_TOKEN_STEP: >-
+          ${{ steps.token-write.outcome == 'success' && 'success' ||
+          steps.token-write-fallback.outcome || steps.token-write.outcome || 'skipped' }}
         MSREVIEW_PUBLISH_PLAN: ${{ steps.review.outputs.publish-plan }}
         MSREVIEW_FAIL_ON: ${{ inputs.fail-on }}
         MSREVIEW_REMOVE_LABEL: ${{ inputs.remove-label }}

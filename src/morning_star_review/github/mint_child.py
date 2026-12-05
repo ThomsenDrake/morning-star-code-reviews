@@ -102,6 +102,11 @@ class MintResult:
         """True when the token may manage labels (Issues: write)."""
         return has_level(self.permissions, "issues", "write")
 
+    @property
+    def can_check(self) -> bool:
+        """True when the token may publish Check Runs (Checks: write)."""
+        return has_level(self.permissions, "checks", "write")
+
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"status": self.status}
         for name in ("token", "slug", "reason", "expires_at"):

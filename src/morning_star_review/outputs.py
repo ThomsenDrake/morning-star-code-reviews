@@ -122,6 +122,18 @@ def _fallback_report(outcome: ReviewOutcome) -> str:
     lines = ["### Morning Star Code Review", "", f"Status: **{outcome.status}**"]
     if outcome.reason:
         lines += ["", outcome.reason]
+    if outcome.status == "skipped" and outcome.reason:
+        lower = outcome.reason.lower()
+        if "draft" in lower:
+            lines += [
+                "",
+                "To review this draft pull request now, comment `/msreview review` on the PR.",
+            ]
+        elif "already reviewed" in lower:
+            lines += [
+                "",
+                "To force a fresh full review, comment `/msreview full` on the PR.",
+            ]
     lines += ["", f"Pull request: {outcome.pr_url}", f"Execution: `{outcome.execution_id}`", ""]
     return "\n".join(lines)
 

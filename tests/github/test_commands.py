@@ -7,7 +7,11 @@ from typing import Any
 import pytest
 from fakegh import BOT
 
-from morning_star_review.github.commands import collect_commands, parse_dismiss_lines
+from morning_star_review.github.commands import (
+    collect_commands,
+    parse_dismiss_lines,
+    parse_review_command,
+)
 
 A, B = "f0123456789ab", "f00000000000b"
 
@@ -99,3 +103,23 @@ async def test_author_may_not_dismiss_when_the_config_says_so() -> None:
         "a dismiss command by author was ignored: only people with write access other than "
         "the PR author can dismiss findings"
     ]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("/msreview review", "review"),
+        ("  /MSReview Review  ", "review"),
+        ("/msreview full", "full"),
+        ("/msreview review\n/msreview full", "full"),
+        ("Please check:\n/msreview review\nThanks", "review"),
+        ("> /msreview review", None),
+        ("```\n/msreview full\n```", None),
+        ("~~~text\n/msreview review\n~~~\n/msreview full", "full"),
+        ("run /msreview review please", None),
+        (f"/msreview dismiss {A} fine", None),
+        ("/msreview reviewing", None),
+    ],
+)
+def test_parse_review_command(body: str, expected: str | None) -> None:
+    assert parse_review_command(body) == expected

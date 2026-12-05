@@ -4,23 +4,24 @@
 
 All models are hosted by Mistral and called through your Mistral API key.
 
-| Model id | Accepted efforts | List price, USD per 1M tokens (in / out) | Status | Tool calls when nobody sets a budget |
+| Model id | Accepted efforts | List price, USD per 1M tokens (in / cached in / out) | Status | Tool calls when nobody sets a budget |
 |---|---|---|---|---|
-| `zai-glm-5-3` | low, high, max | 1.40 / 4.40 | GA, third-party (about one month's deprecation notice), text only | the run's budget (60 per explorer, 30 for the verifier) |
-| `mistral-large-4` | low, medium, high | 0.70 / 2.10 | GA | the run's budget |
-| `zai-glm-5-3-flash` | low, high, max | 0.15 / 0.50 | GA, third-party | 25 |
-| `deepseek-v4-1-flash-1017` | low, high, max | 0.30 / 1.20 | Public Preview, third-party | 25 |
+| `zai-glm-5-4` | low, high, max | 1.40 / 0.14 / 4.40 | GA, third-party (about one month's deprecation notice), multimodal | the run's budget (60 per explorer, 30 for the verifier) |
+| `zai-glm-5-3` | low, high, max | 1.40 / 0.14 / 4.40 | GA, third-party (about one month's deprecation notice), text only | the run's budget (60 per explorer, 30 for the verifier) |
+| `mistral-large-4` | low, medium, high | 0.70 / 0.07 / 2.10 | GA | the run's budget |
+| `zai-glm-5-3-flash` | low, high, max | 0.15 / 0.03 / 0.50 | GA, third-party | 25 |
+| `deepseek-v4-1-flash-1017` | low, high, max | 0.30 / 0.006 / 1.20 | Public Preview, third-party | 25 |
 
 - **Effort** is the reasoning effort sent to the model. `default` means "send no
   effort", which every model accepts. If a model does not accept the effort that you
   set, the preset's value is used instead, and the summary shows a warning.
-- Only these four models are accepted. A run may use only the models in its allowed
+- Only these five models are accepted by default. A run may use only the models in its allowed
   list (Action input `allowed-models`, CLI `[defaults] allowed_models`). A model that
   is not allowed falls back to the preset's model, with a warning.
 - `mistral-large-latest` is refused. The Agents SDK maps that alias to an older model;
   use `mistral-large-4`.
-- Prices are list prices, used for the cost estimates and the cost cap. The estimates
-  charge cached input at the full input price, so they are conservative.
+- Prices are list prices, used for the cost estimates and the cost cap, with cached
+  input tokens priced at each model's cached input rate.
 
 ## Roles
 
@@ -37,9 +38,9 @@ The five tools are `list_repo_files`, `read_repo_file`, `read_base_file`,
 
 | Preset | Explorers (effort) | Verifier | Formatter | Notes |
 |---|---|---|---|---|
-| **`best`** (default) | `zai-glm-5-3` (high), `mistral-large-4` (high), `deepseek-v4-1-flash-1017` (high) | `zai-glm-5-3` (high) | `mistral-large-4` (low) | Three explorers in parallel, then merged and verified. Every explorer gets 60 tool calls |
-| `balanced` | `zai-glm-5-3` (high) | `mistral-large-4` (high) | `mistral-large-4` (low) | One explorer, and a verifier from a different model family |
-| `single` | `zai-glm-5-3` (high) | none | `mistral-large-4` (low) | One explorer, no verification |
+| **`best`** (default) | `zai-glm-5-4` (high), `mistral-large-4` (high), `deepseek-v4-1-flash-1017` (high) | `zai-glm-5-4` (high) | `mistral-large-4` (low) | Three explorers in parallel, then merged and verified. Every explorer gets 60 tool calls |
+| `balanced` | `zai-glm-5-4` (high) | `mistral-large-4` (high) | `mistral-large-4` (low) | One explorer, and a verifier from a different model family |
+| `single` | `zai-glm-5-4` (high) | none | `mistral-large-4` (low) | One explorer, no verification |
 | `fast` | `zai-glm-5-3-flash` (high) | none | `zai-glm-5-3-flash` (low) | Lowest cost |
 | `mistral` | `mistral-large-4` (high) | `mistral-large-4` (high) | `mistral-large-4` (low) | Mistral's own model for every role |
 

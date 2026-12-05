@@ -32,7 +32,11 @@ __all__ = [
 
 # What a review needs. Issues: write is optional (verdict labels, ADDENDUM C).
 REQUIRED_PERMISSIONS: dict[str, str] = {"contents": "read", "pull_requests": "write"}
-OPTIONAL_PERMISSIONS: dict[str, str] = {"issues": "write", "metadata": "read"}
+OPTIONAL_PERMISSIONS: dict[str, str] = {
+    "checks": "write",
+    "issues": "write",
+    "metadata": "read",
+}
 _LEVEL = {"read": 1, "write": 2, "admin": 3}
 
 

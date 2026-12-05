@@ -166,9 +166,11 @@ async def test_later_runs_do_not_repeat_the_fallback(fake: FakeGitHub, tmp_path:
     assert len(fake.mutations) == mutations  # no resolve, no minimize
     replies = [c for c in fake.review_comments if c["in_reply_to_id"] == comment["id"]]
     assert len(replies) == 1
-    # Only the summary was rewritten; no reply, no review, no GraphQL mutation.
+    # Only the summary and the new commit's check run were written; no reply, no review,
+    # no GraphQL mutation.
     assert {(m, p.rsplit("/", 1)[0]) for m, p in fake.writes[writes:]} == {
-        ("PATCH", "/repos/octo-org/widgets/issues/comments")
+        ("PATCH", "/repos/octo-org/widgets/issues/comments"),
+        ("POST", "/repos/octo-org/widgets"),
     }
     state = st.decode_state(summary_comment(fake)["body"])
     assert state is not None and state.refused_resolves == [thread]

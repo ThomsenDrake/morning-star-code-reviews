@@ -27,7 +27,7 @@ from morning_star_review.core.seal import verify as verify_seal
 
 pytestmark = pytest.mark.timeout(120)
 
-GLM, LARGE, DEEPSEEK = "zai-glm-5-3", "mistral-large-4", "deepseek-v4-1-flash-1017"
+GLM, LARGE, DEEPSEEK = "zai-glm-5-4", "mistral-large-4", "deepseek-v4-1-flash-1017"
 OPENED = ["app/db.py", "app/handlers.py", "app/service.py"]
 TWENTY_MIN = 20 * 60.0
 TIME_WORDS = ("time limit", "did not finish", "produced no result", "deadline")

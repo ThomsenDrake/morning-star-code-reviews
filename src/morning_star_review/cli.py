@@ -100,6 +100,7 @@ def _add_review_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--telemetry", action="store_true")
     p.add_argument("--fail-on", choices=FAIL_ON, default=None)
     p.add_argument("--no-labels", action="store_true", help="do not set verdict labels")
+    p.add_argument("--no-checks", action="store_true", help="do not publish GitHub Check Runs")
     p.add_argument("--no-suggestions", action="store_true", help="no suggestion blocks")
     p.add_argument("--keep-run-dir", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--agent-python", default=None, help=argparse.SUPPRESS)
@@ -310,6 +311,7 @@ def build_policy(
     allowed_models: list[str] | None = None,
     review_drafts: bool = False,
     labels: bool = True,
+    checks: bool = True,
     suggestions: bool = True,
     default_preset: str | None = None,
 ) -> OperatorPolicy:
@@ -328,6 +330,7 @@ def build_policy(
         "trust_repo_config_models": trust_repo_config,
         "review_drafts": review_drafts,
         "labels": labels,
+        "checks": checks,
         "suggestions": suggestions,
     }
     if default_preset is not None:
@@ -531,6 +534,7 @@ def cmd_review(args: argparse.Namespace, env: Mapping[str, str] | None = None) -
         overrides=overrides,
         allowed_models=settings.allowed_models,
         labels=not args.no_labels,
+        checks=not args.no_checks,
         suggestions=not args.no_suggestions,
         default_preset=settings.preset,
     )
@@ -612,9 +616,26 @@ def _ci_settings(env: Mapping[str, str]) -> dict[str, Any]:
         _opt_int(get("WIND_DOWN_AFTER_MINUTES"), ENV_WIND_DOWN), deadline, ENV_WIND_DOWN
     )
     defer_dir = _opt_str(get("DEFER_PUBLISH_DIR"))
+    force = bool(_opt_bool(get("FORCE"), "force"))
+    comment_body = get("COMMENT_BODY")
+    comment_author = _opt_str(get("COMMENT_AUTHOR"))
+    raw_refresh = bool(_opt_bool(get("REFRESH"), "refresh"))
+    from morning_star_review.github.commands import parse_review_command
+
+    trigger_command = parse_review_command(comment_body) if comment_body else None
+    if trigger_command is not None:
+        refresh = False
+        trigger_author = comment_author
+    else:
+        refresh = raw_refresh
+        trigger_author = None
+        if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not force:
+            trigger_command = "review"
     return {
-        # An issue_comment run (a `/msreview` command): re-apply commands, no models.
-        "refresh": bool(_opt_bool(get("REFRESH"), "refresh")),
+        "refresh": refresh,
+        "force": force,
+        "trigger_command": trigger_command,
+        "trigger_author": trigger_author,
         "post": post,
         "fail_on": fail_on,
         "pr_url": pr_url,
@@ -627,6 +648,7 @@ def _ci_settings(env: Mapping[str, str]) -> dict[str, Any]:
         "telemetry": bool(_opt_bool(get("TELEMETRY"), "telemetry")),
         "verbose": bool(_opt_bool(get("VERBOSE"), "verbose")),
         "labels": _opt_bool(get("LABELS"), "labels") is not False,
+        "checks": _opt_bool(get("CHECKS"), "checks") is not False,
         "suggestions": _opt_bool(get("SUGGESTIONS"), "suggestions") is not False,
         "review_drafts": bool(_opt_bool(get("REVIEW_DRAFTS"), "review-drafts")),
         "allowed_models": _csv(get("ALLOWED_MODELS")),
@@ -750,15 +772,20 @@ def cmd_ci(env: dict[str, str] | os._Environ[str] | None = None) -> int:
             allowed_models=s["allowed_models"],
             review_drafts=s["review_drafts"],
             labels=s["labels"],
+            checks=s["checks"],
             suggestions=s["suggestions"],
         )
-        agent_python = resolve_agent_python(s["agent_python"], src, settings.agent_python)
+        agent_python = (
+            ""
+            if s["refresh"]
+            else resolve_agent_python(s["agent_python"], src, settings.agent_python)
+        )
         cfg = driver.DriverConfig(
             mode="ci",
             pr_url=s["pr_url"],
             expected_head_sha=s["head_sha"],
             post=s["post"],
-            force=False,
+            force=s["force"],
             overrides=overrides,
             policy=policy,
             run_label=s["run_label"],
@@ -773,6 +800,8 @@ def cmd_ci(env: dict[str, str] | os._Environ[str] | None = None) -> int:
             wind_down_after_s=s["wind_down_after_s"],
             defer_publish_dir=defer_dir,
             refresh=s["refresh"],
+            trigger_command=s["trigger_command"],
+            trigger_author=s["trigger_author"],
         )
         try:
             outcome, code = asyncio.run(driver.run_review(cfg, sec))
@@ -873,6 +902,8 @@ def cmd_app_check(repo: str) -> int:
         return 1
     if not res.can_label:
         print("Note: without Issues: write the verdict labels cannot be set.")
+    if not res.can_check:
+        print("Note: without Checks: write the GitHub Check Run cannot be published.")
     return 0
 
 

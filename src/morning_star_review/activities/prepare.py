@@ -183,14 +183,11 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
         base_first_lines=base_first,
         total_files=snap.changed_files,
     )
-    anchors_sha = write_model(run_dir / ANCHORS_JSON, build_anchor_map(files, patches.github))
     prepass.write_diff_files(full, run_dir)
     write_changed_files(run_dir, _changed_refs(snap, full))
 
     fetchable, changed_since = _prior_changes(snap, repo_dir)
     if req.refresh and prior is not None and prior.head_sha == snap.head_sha:
-        # A refresh re-applies `/msreview` commands to the review of this head: the
-        # previous result is carried over and no model runs.
         scope = ScopeDecision("carry_over", prior.head_sha, [], "refresh")
     else:
         scope = decide_scope(
@@ -202,18 +199,23 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
             full.reviewable,
             req.force,
             prior_fetchable=fetchable,
+            trigger_command=req.trigger_command,
         )
     if not full.reviewable and scope.scope == "carry_over":
-        # Nothing in the pull request is reviewable, so the verdict cannot depend on an
-        # earlier review (which may have been incomplete): decide it afresh.
         scope = ScopeDecision("full", None, [], nothing_to_review(full.excluded))
     prompt_plan, prompt_patches = full, patches.best
+    inc_patches: dict[str, FilePatch] | None = None
     if scope.scope == "incremental":
         inc = _incremental_plan(snap, repo_dir, scope, first, base_first)
         if inc is None:
             scope = ScopeDecision("full", None, [], "the diff since the last review failed")
         else:
             prompt_plan, prompt_patches = inc
+            inc_patches = prompt_patches
+    anchors_sha = write_model(
+        run_dir / ANCHORS_JSON,
+        build_anchor_map(files, patches.github, incremental_patches=inc_patches),
+    )
 
     # No model runs for a carry-over or when no file is reviewable (all of them lock
     # files, generated, binary, ...): the workflow then skips explore, merge and verify.
@@ -224,6 +226,16 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
         ranked = [prompt_patches[p] for p in prompt_plan.ranked if p in prompt_patches]
         defs = related.collect(repo_dir, ranked, {f.path for f in files})
     write_json_atomic(run_dir / RELATED_JSON, related.dump_related(defs))
+
+    run_roles = cfg.roles
+    if (
+        scope.scope == "incremental"
+        and cfg.incremental_roles is not None
+        and inc_patches is not None
+    ):
+        inc_lines = sum(p.added + p.removed for p in inc_patches.values())
+        if inc_lines <= cfg.incremental_max_lines:
+            run_roles = cfg.incremental_roles
 
     priors = list(prior.findings) if prior is not None else []
     if no_models:
@@ -254,7 +266,7 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
         anchors_sha256=anchors_sha,
         prior_for_prompt=[p.id for p in prompt_priors(priors)],
         partial_reason=(prompt_plan.partial_reason or "")[:500] or None,
-        roles=cfg.roles,
+        roles=run_roles,
         budgets=cfg.budgets,
         boundary=boundary,
     )

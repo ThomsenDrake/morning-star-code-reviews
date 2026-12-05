@@ -30,6 +30,7 @@ from morning_star_review.core.contract import (
     FailureInput,
     PublishInput,
     ReviewOutcome,
+    SkipReason,
 )
 from morning_star_review.core.errors import MsreviewError
 from morning_star_review.core.jsonio import (
@@ -41,6 +42,7 @@ from morning_star_review.core.jsonio import (
 from morning_star_review.core.redact import redact
 from morning_star_review.core.runctx import RunContext
 from morning_star_review.core.seal import request_digest
+from morning_star_review.github.checks import build_draft_skip_check, upsert_check_run
 from morning_star_review.github.http import GitHubHttp, GitHubRateLimited
 from morning_star_review.github.publish import (
     publish,
@@ -55,6 +57,7 @@ __all__ = [
     "MAX_PLAN_BYTES",
     "PUBLISH_PLAN_JSON",
     "DeferredPlan",
+    "SkipCheckInput",
     "export_plan",
     "load_plan",
     "publish_plan",
@@ -77,27 +80,46 @@ _NO_BOT_LOGIN = "Not posted: the GitHub App's bot login is unknown (app slug mis
 Sleep = Callable[[float], Awaitable[None]]
 
 
+class SkipCheckInput(Contract):
+    """Information needed to publish a Check Run for an early-skipped PR."""
+
+    owner: str = Field(max_length=100)
+    repo: str = Field(max_length=100)
+    head_sha: str = Field(max_length=64)
+    pr_url: str = Field(max_length=300)
+    skip: SkipReason
+    bot_login: str | None = Field(default=None, max_length=100)
+    checks: bool = True
+
+
 class DeferredPlan(Contract):
-    """What the publish step posts: a finished review, or a failed run to mark."""
+    """What the publish step posts: a finished review, a failed run, or a skipped check."""
 
     schema_version: Literal[1] = 1
-    kind: Literal["review", "failure"]
+    kind: Literal["review", "failure", "skip"]
     # A file name: report files go to <plan dir>/<execution_id>.
     execution_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
     review: PublishInput | None = None
     failure: FailureInput | None = None
+    skip: SkipCheckInput | None = None
     # The review step's own outcome: a report (review) or the failed outcome (failure).
     outcome: ReviewOutcome
 
     @model_validator(mode="after")
     def _one_payload(self) -> DeferredPlan:
-        if self.kind == "review" and (self.review is None or self.failure is not None):
+        if self.kind == "review" and (
+            self.review is None or self.failure is not None or self.skip is not None
+        ):
             raise ValueError("a review plan carries the review and nothing else")
         if self.kind == "failure":
-            if self.failure is None or self.review is not None:
+            if self.failure is None or self.review is not None or self.skip is not None:
                 raise ValueError("a failure plan carries the failure and nothing else")
             if self.outcome.status != "failed":
                 raise ValueError("a failure plan carries a failed outcome")
+        if self.kind == "skip" and (
+            self.skip is None or self.review is not None or self.failure is not None
+        ):
+            raise ValueError("a skip plan carries the skip info and nothing else")
         return self
 
 
@@ -200,11 +222,21 @@ async def publish_plan(
     """
     root = Path(plan_dir) if plan_dir is not None else Path.cwd()
     token = (token or "").strip() or None
-    bot = f"{app_slug.strip()}[bot]" if app_slug and app_slug.strip() else None
+    slug = app_slug.strip() if app_slug and app_slug.strip() else None
+    bot = f"{slug}[bot]" if slug else None
     blocked = _blocked_reason(token, bot, token_step)
+    wait_until = time.time() + PUBLISH_WAIT_S
+    if plan.kind == "skip":
+        run_dir = root / plan.execution_id
+        run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        outcome = await _publish_skip(plan, token, slug, bot, blocked, wait_until)
+        try:
+            write_model(run_dir / OUTCOME_JSON, outcome)
+        except OSError as exc:
+            log.warning("could not write outcome.json: %s", type(exc).__name__)
+        return outcome
     ctx = _context(plan, root, token if blocked is None else None, bot)
     ctx.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    wait_until = time.time() + PUBLISH_WAIT_S
     if plan.kind == "failure":
         outcome = await _publish_failure(plan, ctx, blocked, wait_until)
     else:
@@ -274,4 +306,29 @@ async def _publish_failure(
         return plan.outcome.model_copy(update={"notes": [*plan.outcome.notes, note][:50]})
     async with GitHubHttp(ctx.github_token, wait_until_epoch=wait_until) as gh:
         await write_failure_header(inp.req, snap, inp.stage, ctx, gh)  # never raises
+    return plan.outcome
+
+
+async def _publish_skip(
+    plan: DeferredPlan,
+    token: str | None,
+    app_slug: str | None,
+    bot: str | None,
+    blocked: str | None,
+    wait_until: float,
+) -> ReviewOutcome:
+    info = plan.skip
+    assert info is not None  # noqa: S101 - guaranteed by DeferredPlan's validator
+    if not info.checks or info.skip != "draft":
+        return plan.outcome
+    blocked = blocked or _mismatch(bot, info.bot_login)
+    if blocked is not None or not token:
+        return plan.outcome
+    spec = build_draft_skip_check(info.pr_url, info.head_sha, plan.execution_id)
+    async with GitHubHttp(token, wait_until_epoch=wait_until) as gh:
+        notes = await upsert_check_run(
+            gh, info.owner, info.repo, info.head_sha, spec, app_slug=app_slug
+        )
+    if notes:
+        return plan.outcome.model_copy(update={"notes": [*plan.outcome.notes, *notes][:50]})
     return plan.outcome

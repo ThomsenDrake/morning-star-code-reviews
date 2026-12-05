@@ -58,7 +58,7 @@ async def test_incremental_review_resolves_the_fixed_prior_and_carries_the_other
     out = await h.run()
     assert out.status == "posted", out.reason
 
-    job = json.loads((h.run_dir / "explore-zai-glm-5-3" / "job.json").read_text())
+    job = json.loads((h.run_dir / "explore-zai-glm-5-4" / "job.json").read_text())
     assert job["variant"] == "incremental"
     prompt = (h.run_dir / "prompt.txt").read_text()
     assert prior_head[:7] in prompt
@@ -86,7 +86,7 @@ async def test_carry_over_makes_no_model_call(harness: Harness) -> None:
 
     assert out.status == "posted", out.reason
     assert h.calls() == []
-    assert not (h.run_dir / "explore-zai-glm-5-3").exists()
+    assert not (h.run_dir / "explore-zai-glm-5-4").exists()
     assert (h.run_dir / "prompt.txt").read_text() == ""
     assert {f.title for f in out.findings} == {SQLI[2], AUTHZ[2]}
     assert all(f.carried for f in out.findings)
@@ -101,7 +101,7 @@ async def test_force_gives_a_full_review(harness: Harness) -> None:
     out = await h.run(h.request(force=True))
 
     assert out.status == "posted"
-    job = json.loads((h.run_dir / "explore-zai-glm-5-3" / "job.json").read_text())
+    job = json.loads((h.run_dir / "explore-zai-glm-5-4" / "job.json").read_text())
     assert job["variant"] == "full"
 
 
@@ -119,7 +119,7 @@ async def test_a_dismiss_command_refresh_runs_no_model(harness: Harness) -> None
 
     assert out.status == "posted", out.reason
     assert h.calls() == []  # no model call
-    assert not (h.run_dir / "explore-zai-glm-5-3").exists()
+    assert not (h.run_dir / "explore-zai-glm-5-4").exists()
     assert [f.id for f in out.findings] == [sqli_id]
     replies = [c for c in h.fake.review_comments if c["in_reply_to_id"] is not None]
     assert len(replies) == 1

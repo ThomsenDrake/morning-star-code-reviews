@@ -47,8 +47,8 @@ def test_action_inputs_and_defaults() -> None:
         "explorer-model", "formatter-model", "explorer-effort", "verify", "verifier-model",
         "verifier-effort", "max-cost-usd", "max-tool-calls", "explorer-minutes",
         "verifier-max-tool-calls", "verifier-minutes", "allowed-models", "review-drafts",
-        "labels", "suggestions", "fail-on", "deadline-minutes", "telemetry", "pr-url",
-        "expected-head-sha", "remove-label",
+        "labels", "checks", "suggestions", "fail-on", "deadline-minutes", "telemetry", "pr-url",
+        "expected-head-sha", "remove-label", "force",
     }  # fmt: skip
     assert set(inputs) == expected
     assert inputs["mistral-api-key"]["required"] is True
@@ -105,9 +105,39 @@ def test_action_env_matches_the_ci_contract() -> None:
             "github.event.issue.pull_request.html_url }}"
         )
     assert review["env"]["MSREVIEW_REFRESH"] == "${{ github.event_name == 'issue_comment' }}"
+    assert review["env"]["MSREVIEW_COMMENT_BODY"] == "${{ github.event.comment.body }}"
+    assert review["env"]["MSREVIEW_COMMENT_AUTHOR"] == "${{ github.event.comment.user.login }}"
+    assert review["env"]["MSREVIEW_FORCE"] == "${{ inputs.force }}"
     assert cli._ci_settings({**PR, "MSREVIEW_REFRESH": "true"})["refresh"] is True
     assert cli._ci_settings({**PR, "MSREVIEW_REFRESH": "false"})["refresh"] is False
     assert cli._ci_settings(PR)["refresh"] is False
+    rev = cli._ci_settings(
+        {
+            **PR,
+            "MSREVIEW_REFRESH": "true",
+            "MSREVIEW_COMMENT_BODY": "/msreview review",
+            "MSREVIEW_COMMENT_AUTHOR": "maintainer",
+        }
+    )
+    assert rev["refresh"] is False
+    assert rev["trigger_command"] == "review"
+    assert rev["trigger_author"] == "maintainer"
+    full = cli._ci_settings(
+        {
+            **PR,
+            "MSREVIEW_REFRESH": "true",
+            "MSREVIEW_COMMENT_BODY": "/msreview full",
+            "MSREVIEW_COMMENT_AUTHOR": "maintainer",
+        }
+    )
+    assert full["refresh"] is False
+    assert full["trigger_command"] == "full"
+    disp = cli._ci_settings({**PR, "GITHUB_EVENT_NAME": "workflow_dispatch"})
+    assert disp["trigger_command"] == "review" and disp["force"] is False
+    disp_full = cli._ci_settings(
+        {**PR, "GITHUB_EVENT_NAME": "workflow_dispatch", "MSREVIEW_FORCE": "true"}
+    )
+    assert disp_full["force"] is True and disp_full["trigger_command"] is None
 
 
 PR = {"MSREVIEW_PR_URL": "https://github.com/o/r/pull/1"}
@@ -141,6 +171,12 @@ def test_token_steps_read_before_and_write_after_the_review() -> None:
     assert w["permission-contents"] == "read"
     assert w["permission-pull-requests"] == "write"
     assert w["permission-issues"] == "${{ inputs.labels == 'true' && 'write' || '' }}"
+    assert w["permission-checks"] == "${{ inputs.checks == 'true' && 'write' || '' }}"
+    fallback = by_id("token-write-fallback")
+    assert fallback["uses"] == write["uses"]
+    assert fallback["continue-on-error"] is True
+    assert "steps.token-write.outcome == 'failure'" in fallback["if"]
+    assert "permission-checks" not in fallback["with"]
     for step in (read, write):
         assert step["continue-on-error"] is True
         assert CREDS in step["if"]
@@ -152,7 +188,7 @@ def test_token_steps_read_before_and_write_after_the_review() -> None:
 
 def test_private_key_only_in_the_token_steps() -> None:
     for step in steps_of(load(ACTION)):
-        if step.get("id") in ("token-read", "token-write"):
+        if step.get("id") in ("token-read", "token-write", "token-write-fallback"):
             assert step["with"]["private-key"] == "${{ inputs.app-private-key }}"
             continue
         # Elsewhere it may only be tested for emptiness in a condition.
@@ -169,9 +205,14 @@ def test_private_key_only_in_the_token_steps() -> None:
 def test_publish_step_env_matches_ci_publish() -> None:
     publish = by_id("publish")
     env = publish["env"]
-    assert env["MSREVIEW_GITHUB_TOKEN"] == "${{ steps.token-write.outputs.token }}"
-    assert env["MSREVIEW_APP_SLUG"] == "${{ steps.token-write.outputs.app-slug }}"
-    assert env["MSREVIEW_TOKEN_STEP"] == "${{ steps.token-write.outcome || 'skipped' }}"
+    assert (
+        env["MSREVIEW_GITHUB_TOKEN"]
+        == "${{ steps.token-write.outputs.token || steps.token-write-fallback.outputs.token }}"
+    )
+    assert env["MSREVIEW_APP_SLUG"] == (
+        "${{ steps.token-write.outputs.app-slug || steps.token-write-fallback.outputs.app-slug }}"
+    )
+    assert "steps.token-write-fallback.outcome" in env["MSREVIEW_TOKEN_STEP"]
     assert env["MSREVIEW_PUBLISH_PLAN"] == "${{ steps.review.outputs.publish-plan }}"
     assert env["MSREVIEW_REPORT_DIR"] == by_id("review")["env"]["MSREVIEW_REPORT_DIR"]
     assert env["MSREVIEW_PR_URL"] == by_id("review")["env"]["MSREVIEW_PR_URL"]
@@ -240,12 +281,15 @@ def test_docs_name_the_current_release() -> None:
 
 def test_example_workflow_skips_forks() -> None:
     doc = load(EXAMPLE)
-    assert doc["on"] == {
-        "pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]},
-        "issue_comment": {"types": ["created", "edited"]},
+    assert doc["on"]["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened", "ready_for_review"]
     }
+    assert doc["on"]["issue_comment"] == {"types": ["created"]}
+    assert "workflow_dispatch" in doc["on"]
+    assert set(doc["on"]["workflow_dispatch"]["inputs"]) == {"pr_number", "full"}
     job = doc["jobs"]["review"]
     assert "head.repo.full_name == github.repository" in job["if"]
+    assert "github.event_name == 'workflow_dispatch'" in job["if"]
     # Rate limits make a review slower: about 20 above the 90-minute default deadline.
     assert job["timeout-minutes"] == 110
     assert 'deadline-minutes: "90"' in EXAMPLE.read_text()
@@ -257,21 +301,21 @@ def test_example_workflow_runs_dismiss_commands() -> None:
     doc = load(EXAMPLE)
     job = doc["jobs"]["review"]
     condition = " ".join(job["if"].split())
-    # Only comments on pull requests that hold a dismiss command, by people who may
+    # Only comments on pull requests that hold a /msreview command, by people who may
     # have write access (msreview checks the permission itself).
     assert "github.event_name == 'issue_comment' && github.event.issue.pull_request" in condition
-    assert "contains(github.event.comment.body, '/msreview dismiss')" in condition
+    assert "contains(github.event.comment.body, '/msreview ')" in condition
     # Bots never: our own summary mentions the command, and every edit of it is a comment.
     assert "github.event.comment.user.type != 'Bot'" in condition
     assert 'fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\')' in condition
     assert "github.event.comment.author_association" in condition
     # Per job, so the runs other comments start (and skip) never join the group; a push
-    # cancels the review in progress, a command waits for it.
+    # cancels the review in progress, a command or dispatch waits for it.
     assert "concurrency" not in doc
     group = " ".join(job["concurrency"]["group"].split())
     assert group == (
         "${{ github.workflow }}-${{ github.event.pull_request.number || "
-        "github.event.issue.number }}"
+        "github.event.issue.number || inputs.pr_number }}"
     )
     assert job["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
 

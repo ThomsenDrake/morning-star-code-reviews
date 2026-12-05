@@ -270,7 +270,7 @@ def test_disable_pr_rerun_says_the_removal_is_already_proposed(gh: Any) -> None:
 
 def without_comment_trigger(text: str) -> str:
     """A workflow as 0.2.x wrote it: no issue_comment trigger."""
-    trigger = "  issue_comment:\n    types: [created, edited]\n"
+    trigger = "  issue_comment:\n    types: [created]\n"
     assert trigger in text
     return text.replace(trigger, "")
 

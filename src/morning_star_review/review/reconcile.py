@@ -20,6 +20,7 @@ open are never matched that way: their author saw both and dismissed only one.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -57,6 +58,7 @@ __all__ = [
     "build_findings",
     "carried_finding",
     "combine_prior_status",
+    "context_fingerprint",
     "inline_allowed_by_verification",
     "reconcile_priors",
     "refound_priors",
@@ -262,14 +264,120 @@ def _dedupe(findings: Iterable[FinalFinding]) -> list[FinalFinding]:
     return list(by_id.values())
 
 
-def carried_finding(prior: PriorFinding) -> FinalFinding:
+_CONTEXT_RADIUS = 5
+_HUNK_PROXIMITY = 15
+
+
+def context_fingerprint(
+    lines: Sequence[str] | None,
+    start_line: int | None,
+    end_line: int | None = None,
+    *,
+    radius: int = _CONTEXT_RADIUS,
+) -> str | None:
+    """Short sha256 digest of the normalised lines around ``[start_line, end_line]``."""
+    if not lines or start_line is None:
+        return None
+    hi = end_line if end_line is not None and end_line >= start_line else start_line
+    lo = min(start_line, hi)
+    if lo < 1 or lo > len(lines):
+        return None
+    window = lines[max(0, lo - 1 - radius) : min(len(lines), hi + radius)]
+    text = "\n".join(norm(ln.rstrip("\r\n")) for ln in window)
+    if not text:
+        return None
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _evidence_match_lines(evidence: str, lines: list[str]) -> list[int]:
+    """1-indexed start lines where ``evidence`` occurs in ``lines``."""
+    e = norm(evidence)
+    if not e:
+        return []
+    ev_lines = [norm(ln) for ln in evidence.splitlines() if ln.strip()]
+    if len(ev_lines) > 1:
+        norm_lines = [norm(ln) for ln in lines]
+        span = len(ev_lines)
+        hits: list[int] = []
+        for idx in range(len(norm_lines) - span + 1):
+            if all(ev_lines[k] in norm_lines[idx + k] for k in range(span)):
+                hits.append(idx + 1)
+        if hits:
+            return hits
+        return [1] if e in norm("\n".join(lines)) else []
+    return [i + 1 for i, ln in enumerate(lines) if e in norm(ln)]
+
+
+def _best_match_line(
+    matches: Sequence[int],
+    prior_line: int | None,
+    span: int,
+    lines: list[str],
+    context_hash: str | None,
+) -> int | None:
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return matches[0]
+    target = prior_line if prior_line is not None else matches[0]
+    if context_hash:
+        same_ctx = [
+            ln for ln in matches if context_fingerprint(lines, ln, ln + span) == context_hash
+        ]
+        if same_ctx:
+            return min(same_ctx, key=lambda ln: abs(ln - target))
+    return min(matches, key=lambda ln: abs(ln - target))
+
+
+def _reanchor_carried(
+    prior: PriorFinding,
+    head_text: HeadText | None,
+    renamed_from: Mapping[str, str] | None,
+) -> tuple[str, int | None, int | None]:
+    path = renamed_from.get(prior.path, prior.path) if renamed_from else prior.path
+    if head_text is None:
+        return path, prior.line, prior.start_line
+    raw = head_text(path)
+    if raw is None:
+        return path, prior.line, prior.start_line
+    lines = [ln.rstrip("\r\n") for ln in raw]
+    matches = _evidence_match_lines(prior.evidence, lines)
+    if not matches:
+        return path, prior.line, prior.start_line
+    anchor_old = prior.start_line or prior.line
+    span = (
+        prior.line - prior.start_line
+        if (
+            prior.start_line is not None
+            and prior.line is not None
+            and prior.line >= prior.start_line
+        )
+        else 0
+    )
+    hit = _best_match_line(matches, anchor_old, span, lines, prior.context_hash)
+    if hit is None:
+        return path, prior.line, prior.start_line
+    if prior.start_line is not None and prior.line is not None and prior.line >= prior.start_line:
+        new_start = hit
+        new_end = min(len(lines), hit + span)
+        return path, new_end, new_start
+    return path, hit, prior.start_line
+
+
+def carried_finding(
+    prior: PriorFinding,
+    *,
+    head_text: HeadText | None = None,
+    renamed_from: Mapping[str, str] | None = None,
+) -> FinalFinding:
     """A prior finding that stays open although no explorer reported it again."""
     has_thread = prior.comment_id is not None or prior.thread_id is not None
+    path, line, start_line = _reanchor_carried(prior, head_text, renamed_from)
     return FinalFinding(
         id=prior.id,
-        path=prior.path,
-        line=prior.line,
-        start_line=prior.start_line,
+        path=path,
+        line=line,
+        start_line=start_line,
         anchor="inline" if has_thread else "file",
         severity=prior.severity,
         category=prior.category or "other",
@@ -419,7 +527,7 @@ def build_findings(
         kept.append(f)
     seen = frozenset(f.id for f in kept)
     kept.extend(
-        carried_finding(recorded[p.id])
+        carried_finding(recorded[p.id], head_text=head_text, renamed_from=anchors.renamed_from)
         for p in priors
         if p.action == "keep_open" and p.id in recorded and p.id not in seen
     )
@@ -487,6 +595,34 @@ def _prior(p: PriorFinding, action: str, note: str) -> ResolvedPrior:
     )
 
 
+def _surrounding_changed(
+    p: PriorFinding,
+    lines: list[str],
+    matches: Sequence[int],
+    inc_hunks: Sequence[tuple[int, int]] | None,
+) -> bool:
+    if not matches:
+        return False
+    span = (
+        p.line - p.start_line
+        if p.start_line is not None and p.line is not None and p.line >= p.start_line
+        else 0
+    )
+    if p.context_hash is not None and all(
+        context_fingerprint(lines, ln, ln + span) != p.context_hash for ln in matches
+    ):
+        return True
+    if inc_hunks:
+        anchor_old = p.start_line or p.line
+        hit = _best_match_line(matches, anchor_old, span, lines, p.context_hash)
+        if hit is not None:
+            lo = hit - _HUNK_PROXIMITY
+            hi = hit + span + _HUNK_PROXIMITY
+            if any(hs <= hi and he >= lo for hs, he in inc_hunks):
+                return True
+    return False
+
+
 def _reconcile_one(
     p: PriorFinding,
     said: PriorStatusValue | None,
@@ -495,15 +631,18 @@ def _reconcile_one(
     bot_login: str | None,
     existing_paths: Collection[str],
     command: DismissCommand | None = None,
+    inc_hunks: Sequence[tuple[int, int]] | None = None,
 ) -> ResolvedPrior | None:
     """What happens to one prior finding.
 
     A dismiss command wins over everything else. Otherwise a change to the flagged
     code means fixed, also when someone resolved the thread (a fix is not a
-    dismissal); resolving the thread of unchanged code dismisses it.
+    dismissal); resolving the thread of unchanged code dismisses it. When the
+    flagged line stays verbatim but its surrounding code changed and the model
+    reports it fixed, it is also resolved.
     """
     if p.state == "fixed":
-        return None  # resolved by an earlier review
+        return None
     if p.state == "dismissed":
         return _prior(p, "dismissed", "dismissed earlier")
     if command is not None:
@@ -516,11 +655,10 @@ def _reconcile_one(
         if path in existing_paths:
             if human and p.resolver_can_dismiss:
                 return _prior(p, "dismissed", by_human)
-            # The file is still there but cannot be read (binary, too large): the
-            # flagged code may be unchanged, so the thread must not be resolved.
             return _prior(p, "keep_open", "the file could not be read at head")
         return _prior(p, "file_deleted", "the file was deleted")
-    if not _evidence_present(p.evidence, [ln.rstrip("\r\n") for ln in lines]):
+    stripped = [ln.rstrip("\r\n") for ln in lines]
+    if not _evidence_present(p.evidence, stripped):
         if said != "still_open":
             return _prior(p, "resolve", "the flagged code changed")
         if human and p.resolver_can_dismiss:
@@ -528,10 +666,13 @@ def _reconcile_one(
         return _prior(
             p, "keep_open", "the flagged code changed, but the model reports it is still open"
         )
+    if said == "fixed" and _surrounding_changed(
+        p, stripped, _evidence_match_lines(p.evidence, stripped), inc_hunks
+    ):
+        return _prior(p, "resolve", "the surrounding code changed and the model reports it fixed")
     if human and p.resolver_can_dismiss:
         return _prior(p, "dismissed", by_human)
     if human:
-        # Resolved by someone who may not dismiss findings, and the code is unchanged.
         return _prior(p, "keep_open", f"{RESOLVED_WITHOUT_FIX} {p.resolved_by}")
     if said == "fixed":
         return _prior(p, "keep_open", "model reports fixed but the flagged code is unchanged")
@@ -548,6 +689,7 @@ def reconcile_priors(
     bot_login: str | None = None,
     existing_paths: Collection[str] = (),
     commands: Sequence[DismissCommand] = (),
+    incremental_hunks: Mapping[str, Sequence[tuple[int, int]]] | None = None,
 ) -> list[ResolvedPrior]:
     """Decide what happens to each finding of the previous review (DESIGN 8.3).
 
@@ -564,10 +706,19 @@ def reconcile_priors(
     renames = renamed_from or {}
     existing = frozenset(existing_paths)
     by_id = {c.id: c for c in commands}
+    hunks = incremental_hunks or {}
     out: list[ResolvedPrior] = []
     for p in prior.findings:
+        path = renames.get(p.path, p.path)
         r = _reconcile_one(
-            p, said.get(p.id), head_text, renames, bot_login, existing, by_id.get(p.id)
+            p,
+            said.get(p.id),
+            head_text,
+            renames,
+            bot_login,
+            existing,
+            by_id.get(p.id),
+            hunks.get(path),
         )
         if r is not None:
             out.append(r)

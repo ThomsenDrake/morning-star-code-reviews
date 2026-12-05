@@ -31,6 +31,12 @@ from morning_star_review.core.jsonio import write_json_atomic, write_text_atomic
 from morning_star_review.core.runctx import RunContext
 from morning_star_review.core.sanitize import code_span, sanitize_inline, strip_markers
 from morning_star_review.github import graphql
+from morning_star_review.github.checks import (
+    build_draft_skip_check,
+    build_failure_check,
+    build_review_check,
+    upsert_check_run,
+)
 from morning_star_review.github.http import GitHubGraphQLError, GitHubHttp, GitHubLasting
 from morning_star_review.github.labels import set_status_label, status_of
 from morning_star_review.github.state import (
@@ -95,7 +101,10 @@ REPORT_REASONS: dict[str, str] = {
 
 SKIP_REASONS: dict[str, str] = {
     "closed": "Skipped: the pull request is closed.",
-    "draft": "Skipped: the pull request is a draft (enable review.drafts or use --force).",
+    "draft": (
+        "Skipped: the pull request is a draft (comment /msreview review, enable review.drafts, "
+        "or use --force)."
+    ),
     "superseded": "Skipped: the pull request has a newer head commit than this run expected.",
     "already_reviewed": (
         "Skipped: this head commit was already reviewed with the same configuration."
@@ -104,6 +113,7 @@ SKIP_REASONS: dict[str, str] = {
         "Skipped: the current head commit has no review yet; /msreview commands apply "
         "when it is reviewed."
     ),
+    "unauthorized": "Skipped: the commenter does not have write access to trigger a review.",
 }
 
 _SUPERSEDED_DURING_PUBLISH = (
@@ -728,6 +738,12 @@ async def _close_priors(
     return out
 
 
+def _app_slug(bot_login: str | None) -> str | None:
+    if not bot_login:
+        return None
+    return bot_login[: -len("[bot]")] if bot_login.endswith("[bot]") else bot_login
+
+
 async def publish(
     req: ReviewRequest,
     snap: PrSnapshot,
@@ -746,7 +762,26 @@ async def publish(
     """
     execution_id = ctx.execution_id
     if snap.skip is not None:
-        return skipped_outcome(req, snap, execution_id)
+        outcome = skipped_outcome(req, snap, execution_id)
+        if (
+            snap.skip == "draft"
+            and snap.can_post
+            and snap.config.checks
+            and gh is not None
+            and gh.has_token
+        ):
+            spec = build_draft_skip_check(req.pr_url, snap.head_sha, execution_id)
+            check_notes = await upsert_check_run(
+                gh,
+                snap.owner,
+                snap.repo,
+                snap.head_sha,
+                spec,
+                app_slug=_app_slug(snap.bot_login or ctx.bot_login),
+            )
+            if check_notes:
+                outcome = outcome.model_copy(update={"notes": [*outcome.notes, *check_notes][:50]})
+        return outcome
     if final is None:
         raise ValueError("final review missing for a snapshot that is not skipped")
     if not snap.can_post or gh is None or not gh.has_token or not snap.bot_login:
@@ -821,6 +856,18 @@ async def publish(
     if snap.config.labels:
         status = status_of(final.ready, final.blocking)
         notes.extend(await set_status_label(gh, snap.owner, snap.repo, snap.number, status))
+    if snap.config.checks:
+        spec = build_review_check(snap, final, summary_url=summary_url, execution_id=execution_id)
+        notes.extend(
+            await upsert_check_run(
+                gh,
+                snap.owner,
+                snap.repo,
+                snap.head_sha,
+                spec,
+                app_slug=_app_slug(snap.bot_login or ctx.bot_login),
+            )
+        )
     if unplaced:
         notes.append(f"{len(unplaced)} finding(s) could not be placed on the diff")
 
@@ -901,5 +948,15 @@ async def write_failure_header(
                 await gh.patch_json(f"{base}/issues/comments/{int(existing['id'])}", {"body": new})
         if snap.config.labels:
             await set_status_label(gh, snap.owner, snap.repo, snap.number, "incomplete")
+        if snap.config.checks:
+            spec = build_failure_check(stage, snap.head_sha, snap.html_url, ctx.execution_id)
+            await upsert_check_run(
+                gh,
+                snap.owner,
+                snap.repo,
+                snap.head_sha,
+                spec,
+                app_slug=_app_slug(snap.bot_login or ctx.bot_login),
+            )
     except Exception as exc:  # report_failure must never raise
         log.warning("could not mark the failed run on the PR: %s", type(exc).__name__)

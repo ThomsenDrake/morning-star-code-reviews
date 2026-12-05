@@ -46,6 +46,7 @@ from morning_star_review.github.fetch import (
     read_client,
 )
 from morning_star_review.github.http import GitHubHttp
+from morning_star_review.github.permissions import DISMISS_LEVELS, PermissionCache
 
 __all__ = ["FETCH_PR_TIMEOUT", "EarlySkip", "early_skip", "fetch_pr", "save_snapshot"]
 
@@ -60,6 +61,7 @@ class EarlySkip:
     skip: SkipReason
     head_sha: str
     prior_verdict: Verdict | None = None  # the verdict of the review already posted
+    checks: bool = True
 
 
 async def early_skip(req: ReviewRequest, gh: GitHubHttp, bot_login: str | None) -> EarlySkip | None:
@@ -84,6 +86,12 @@ async def early_skip(req: ReviewRequest, gh: GitHubHttp, bot_login: str | None) 
         return EarlySkip("superseded" if superseded else "closed", head_sha)
     if req.force:
         return None
+    if req.trigger_command in ("review", "full"):
+        if req.trigger_author and gh.has_token:
+            perms = PermissionCache(gh, ref.owner, ref.repo)
+            if (await perms.get(req.trigger_author)) not in DISMISS_LEVELS:
+                return EarlySkip("unauthorized", head_sha)
+        return None
     # _load_config and _prior_state are build_snapshot's own readers: same reads, same rules.
     repo_cfg, _source, _warnings = await _load_config(
         gh, ref.owner, ref.repo, str(pr["base"]["sha"])
@@ -103,7 +111,7 @@ async def early_skip(req: ReviewRequest, gh: GitHubHttp, bot_login: str | None) 
     if skip is None:
         return None
     verdict = prior.verdict if skip == "already_reviewed" and prior is not None else None
-    return EarlySkip(skip, head_sha, verdict)
+    return EarlySkip(skip, head_sha, verdict, checks=cfg.checks)
 
 
 def save_snapshot(run_dir: Path, sealed: PrSnapshot) -> None:

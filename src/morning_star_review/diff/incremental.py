@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from morning_star_review._version import __version__
-from morning_star_review.core.contract import PriorState, ResolvedConfig, Scope
+from morning_star_review.core.contract import PriorState, ResolvedConfig, Scope, TriggerCommand
 
 __all__ = ["MAX_INCREMENTAL_FILES", "ScopeDecision", "decide_scope", "major_version"]
 
@@ -66,13 +66,11 @@ def _blocker(
     if compare_status != "ahead":
         what = compare_status or "unknown"
         return f"the head is not a descendant of the reviewed commit ({what}; force push?)"
-    if merges:
-        return "merge commits since the previous review"
     if not prior_fetchable:
         return "the previously reviewed commit is no longer available"
     if changed_since_prior is None:
         return "the files changed since the previous review are unknown"
-    if len(changed_since_prior) > MAX_INCREMENTAL_FILES:
+    if not merges and len(changed_since_prior) > MAX_INCREMENTAL_FILES:
         return f"more than {MAX_INCREMENTAL_FILES} files changed since the previous review"
     return None
 
@@ -88,16 +86,18 @@ def decide_scope(
     *,
     prior_fetchable: bool = True,
     tool_version: str = __version__,
+    trigger_command: TriggerCommand | None = None,
 ) -> ScopeDecision:
     """Choose the review scope (DESIGN 7.6).
 
-    - ``force`` always gives ``full``.
+    - ``force`` or ``trigger_command == "full"`` always gives ``full``.
     - ``incremental`` when every condition holds: the prompt diff is then the
       reviewable files that changed since the prior head (``diff_paths``).
-    - ``carry_over`` when the conditions hold but no reviewable file changed.
+    - ``carry_over`` when the conditions hold but no reviewable file changed
+      (unless ``trigger_command == "review"``, which reviews in full instead).
     - ``full`` otherwise, with the first failed condition as the reason.
     """
-    if force:
+    if force or trigger_command == "full":
         return _full(reviewable, "a full review was requested")
     blocker = _blocker(
         prior, compare_status, merges, cfg, changed_since_prior, prior_fetchable, tool_version
@@ -107,16 +107,25 @@ def decide_scope(
     sha7 = prior.head_sha[:7]
     changed = set(changed_since_prior)
     diff_paths = [p for p in reviewable if p in changed]
+    if len(diff_paths) > MAX_INCREMENTAL_FILES:
+        return _full(
+            reviewable,
+            f"more than {MAX_INCREMENTAL_FILES} files changed since the previous review",
+        )
     if not diff_paths:
+        if trigger_command == "review":
+            return _full(reviewable, "a re-review was requested")
+        suffix = " (merge sync)" if merges else ""
         return ScopeDecision(
             scope="carry_over",
             since_sha=prior.head_sha,
             diff_paths=[],
-            reason=f"no reviewable changes since {sha7}",
+            reason=f"no reviewable changes since {sha7}{suffix}",
         )
+    suffix = " (after merge)" if merges else ""
     return ScopeDecision(
         scope="incremental",
         since_sha=prior.head_sha,
         diff_paths=diff_paths,
-        reason=f"{len(diff_paths)} reviewable files changed since {sha7}",
+        reason=f"{len(diff_paths)} reviewable files changed since {sha7}{suffix}",
     )

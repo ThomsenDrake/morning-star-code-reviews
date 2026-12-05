@@ -46,7 +46,7 @@ from morning_star_review.core.errors import (
 )
 from morning_star_review.core.guard import heartbeat
 from morning_star_review.core.jsonio import read_bytes, write_json_atomic
-from morning_star_review.core.models import price
+from morning_star_review.core.models import cached_price, price
 from morning_star_review.core.naming import slug
 from morning_star_review.core.runclock import RUN_DEADLINE_STOP
 
@@ -322,6 +322,7 @@ def agent_job(
     ``cooldown_path`` is the run's shared cooldown file of the job's model.
     """
     price_in, price_out = price(role.model)
+    price_cached = cached_price(role.model)
     return AgentJob(
         phase=phase,
         execution_id=execution_id,
@@ -336,6 +337,7 @@ def agent_job(
         budgets=budgets,
         price_in_per_m=price_in,
         price_out_per_m=price_out,
+        price_cached_in_per_m=price_cached,
         changed_files=list(changed_files),
         meter_path="meter.json",
         coverage_path="coverage.json",

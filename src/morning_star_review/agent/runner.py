@@ -1074,6 +1074,7 @@ async def run_job(
         budgets=job.budgets,
         price_in_per_m=job.price_in_per_m,
         price_out_per_m=job.price_out_per_m,
+        price_cached_in_per_m=job.price_cached_in_per_m,
         path=files.meter,
         clock=clock,
         limits=job.run_limits,

@@ -300,9 +300,9 @@ see [docs/cli.md](docs/cli.md#posting-as-your-app). All commands and flags are i
 
 | Preset | Explorers (effort) | Verifier | When to use |
 |---|---|---|---|
-| **`best`** (default) | `zai-glm-5-3`, `mistral-large-4`, `deepseek-v4-1-flash-1017` (all high), in parallel | `zai-glm-5-3` (high) | Highest confidence: three model families vote, one verifies |
-| `balanced` | `zai-glm-5-3` (high) | `mistral-large-4` (high) | One explorer, checked by a different family |
-| `single` | `zai-glm-5-3` (high) | none | Lower cost and latency |
+| **`best`** (default) | `zai-glm-5-4`, `mistral-large-4`, `deepseek-v4-1-flash-1017` (all high), in parallel | `zai-glm-5-4` (high) | Highest confidence: three model families vote, one verifies |
+| `balanced` | `zai-glm-5-4` (high) | `mistral-large-4` (high) | One explorer, checked by a different family |
+| `single` | `zai-glm-5-4` (high) | none | Lower cost and latency |
 | `fast` | `zai-glm-5-3-flash` (high) | none | Lowest cost |
 | `mistral` | `mistral-large-4` (high) | `mistral-large-4` (high) | Mistral's own model only |
 
@@ -404,4 +404,5 @@ input and the precedence rules are in [docs/configuration.md](docs/configuration
 | [docs/security.md](docs/security.md) | Threat model, fork template, residual risks |
 | [docs/operations.md](docs/operations.md) | Deployments, costs, telemetry, troubleshooting |
 | [docs/architecture.md](docs/architecture.md) | How a review runs, step by step |
+| [docs/roadmap.md](docs/roadmap.md) | Planned milestones from v0.4.0 to v1.0.0 |
 | [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) | Releases · reporting vulnerabilities |
