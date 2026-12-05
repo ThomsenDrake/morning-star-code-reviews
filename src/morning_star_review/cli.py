@@ -632,6 +632,7 @@ def _ci_settings(env: Mapping[str, str]) -> dict[str, Any]:
     return {
         "refresh": refresh,
         "force": force,
+        "local": bool(_opt_bool(get("LOCAL"), "local")),
         "trigger_command": trigger_command,
         "trigger_author": trigger_author,
         "post": post,
@@ -800,6 +801,7 @@ def cmd_ci(env: dict[str, str] | os._Environ[str] | None = None) -> int:
             refresh=s["refresh"],
             trigger_command=s["trigger_command"],
             trigger_author=s["trigger_author"],
+            in_process=s["local"],
         )
         try:
             outcome, code = asyncio.run(driver.run_review(cfg, sec))

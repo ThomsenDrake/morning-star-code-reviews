@@ -680,7 +680,7 @@ wheels = [
 
 [[package]]
 name = "mistralai"
-version = "3.7.0"
+version = "3.11.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "eval-type-backport" },
@@ -692,14 +692,14 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3f/ca/10a0515ded34170e1ea451a6d1c7124361e4fab8ba5d5024db34db1fb9d3/mistralai-3.7.0.tar.gz", hash = "sha256:97cc525b8ddc96fb8b5bb08f466dd3d22f904f21ddfe45103da76c25fe601bf2", size = 773897, upload-time = "2026-11-01T20:07:28.894Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a9/e5/ee9b76a5dcbbe17bfa755388ecc04cb828734e5448f19ad5e8aebeaa822a/mistralai-3.11.0.tar.gz", hash = "sha256:71404c50ce1381008d9f07fa256d5195bb5115085ec32e20c667efcce78f178e", size = 798337, upload-time = "2026-12-01T21:52:13.16Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/c3/428b852ffffcf6b35d046124121e75824827d222d8ada3cb19c32a47f92e/mistralai-3.7.0-py3-none-any.whl", hash = "sha256:23ceda7ae52557578427af5a9caffb2222cd11dd7d43eb1792ded35b2a84d939", size = 1818807, upload-time = "2026-11-01T20:07:26.562Z" },
+    { url = "https://files.pythonhosted.org/packages/61/54/c6561a47ea082ac3b43f14bed3da94c56760a02e974388fb3bc2b4d59ea4/mistralai-3.11.0-py3-none-any.whl", hash = "sha256:979d7136fb78fcfd63d30468af7af373bb9c6902ec6dd5e1ff069168a2de32c1", size = 1954923, upload-time = "2026-12-01T21:52:11.314Z" },
 ]
 
 [[package]]
 name = "mistralai-workflows"
-version = "3.19.0"
+version = "4.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asynciolimiter" },
@@ -722,9 +722,9 @@ dependencies = [
     { name = "tenacity" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/57/23/28e35d34d77eefe7460ece6235c39838b4a31908d8152cc644974ce26ec3/mistralai_workflows-3.19.0.tar.gz", hash = "sha256:d054ada83c86c5a2d2634888d13c2f7afce1bf5801e2eb376182b0ce8e6a4c22", size = 640923, upload-time = "2026-11-12T15:12:23.269Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/24/06/c2c4cbe808b5b07b49202b3c7112aeffdc7d1a82b8340aed5352ae26ad21/mistralai_workflows-4.0.1.tar.gz", hash = "sha256:80f95885e6d3906647c6956cdf1566001415c6faa84ee23efbe9bdbc7786eb60", size = 731727, upload-time = "2026-12-04T10:05:23.591Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b3/56/4cd75ac1023c182311ae6bdb075f8e749236e88ac8f70e07e294bc8a5155/mistralai_workflows-3.19.0-py3-none-any.whl", hash = "sha256:6277e763880a1d15e164b3fe82a03e82b7a3b89d9cc002859c36f8e74d1e9741", size = 487075, upload-time = "2026-11-12T15:12:20.954Z" },
+    { url = "https://files.pythonhosted.org/packages/50/9f/811731d39ce2a00e7d2b58b537a3464b84e60e51e96dc9b075b683a0e34e/mistralai_workflows-4.0.1-py3-none-any.whl", hash = "sha256:fd256dcbfceefb3e6058962e10c0c311a7289e2e63bd1c30eb8e406e244c0dcf", size = 534184, upload-time = "2026-12-04T10:05:21.542Z" },
 ]
 
 [[package]]
@@ -753,8 +753,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "mistralai", specifier = "==3.7.0" },
-    { name = "mistralai-workflows", specifier = "==3.19.0" },
+    { name = "mistralai", specifier = "==3.11.0" },
+    { name = "mistralai-workflows", specifier = "==4.0.1" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },

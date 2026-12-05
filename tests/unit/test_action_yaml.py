@@ -48,7 +48,7 @@ def test_action_inputs_and_defaults() -> None:
         "verifier-effort", "max-cost-usd", "max-tool-calls", "explorer-minutes",
         "verifier-max-tool-calls", "verifier-minutes", "allowed-models", "review-drafts",
         "labels", "checks", "suggestions", "fail-on", "deadline-minutes", "telemetry", "pr-url",
-        "expected-head-sha", "remove-label", "force",
+        "expected-head-sha", "remove-label", "force", "local",
     }  # fmt: skip
     assert set(inputs) == expected
     assert inputs["mistral-api-key"]["required"] is True

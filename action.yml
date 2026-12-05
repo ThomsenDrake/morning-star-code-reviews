@@ -140,6 +140,12 @@ inputs:
       or the pull request is a draft.
     required: false
     default: "false"
+  local:
+    description: >-
+      true | false: run the workflow in-process on the GitHub Actions runner without
+      creating a Mistral Workflows deployment.
+    required: false
+    default: "false"
 
 outputs:
   status:
@@ -225,6 +231,7 @@ runs:
         MSREVIEW_COMMENT_BODY: ${{ github.event.comment.body }}
         MSREVIEW_COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
         MSREVIEW_FORCE: ${{ inputs.force }}
+        MSREVIEW_LOCAL: ${{ inputs.local }}
         # The event's head SHA only binds the run when the run reviews the event's PR.
         MSREVIEW_HEAD_SHA: >-
           ${{ inputs.expected-head-sha || ((inputs.pr-url == '' ||

@@ -463,6 +463,12 @@ def test_ci_defer_publish_dir(tmp_path: Path) -> None:
     assert cli._ci_settings(env)["defer_publish_dir"] is None
 
 
+def test_ci_local_flag(tmp_path: Path) -> None:
+    assert cli._ci_settings(ci_env(tmp_path))["local"] is False
+    assert cli._ci_settings(ci_env(tmp_path, MSREVIEW_LOCAL="true"))["local"] is True
+    assert cli._ci_settings(ci_env(tmp_path, MSREVIEW_LOCAL="false"))["local"] is False
+
+
 def _cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     agent = tmp_path / "py"
     agent.write_text("")
