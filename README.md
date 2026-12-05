@@ -404,4 +404,5 @@ input and the precedence rules are in [docs/configuration.md](docs/configuration
 | [docs/security.md](docs/security.md) | Threat model, fork template, residual risks |
 | [docs/operations.md](docs/operations.md) | Deployments, costs, telemetry, troubleshooting |
 | [docs/architecture.md](docs/architecture.md) | How a review runs, step by step |
+| [docs/roadmap.md](docs/roadmap.md) | Planned milestones from v0.4.0 to v1.0.0 |
 | [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) | Releases · reporting vulnerabilities |
