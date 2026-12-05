@@ -142,7 +142,14 @@ def _allowed_url(url: str) -> bool:
         return False
     if parts.scheme.lower() not in {"http", "https"} or "@" in parts.netloc:
         return False
-    return host is not None and host.lower() in ALLOWED_LINK_HOSTS
+    if host is None:
+        return False
+    low = host.lower()
+    if low in ALLOWED_LINK_HOSTS:
+        return True
+    from morning_star_review.core.naming import github_host
+
+    return low == github_host()
 
 
 def _plain(text: str) -> str:

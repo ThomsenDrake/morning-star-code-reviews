@@ -368,12 +368,30 @@ Checks the setup and changes nothing:
 
 Exit code 0 when every required check passes.
 
+### `msreview diff [REF_RANGE]`
+
+Reviews local git changes before you push or open a pull request — no GitHub token or
+Mistral Workflows deployment required:
+
+```bash
+msreview diff                           # uncommitted changes (staged + unstaged + untracked) vs HEAD
+msreview diff --staged                  # staged changes only (reads index contents, not unstaged edits)
+msreview diff main..HEAD                # commits from main to HEAD
+msreview diff main...HEAD               # branch changes since merge-base with main
+msreview diff --format agent --fail-on high
+```
+
+With `--format agent`, prints a single JSON object containing `verdict`, `ready`,
+`blocking_severity`, `blocking_count`, `findings`, `possible_issues`, `coverage`,
+`cost_usd` and `usage` for coding agents and scripts. Pass `--out DIR` to also write
+`report.md`, `findings.json` and `outcome.json`.
+
 ### `msreview setup [--force] [--check] [--source SPEC]`
 
-Builds the agent environment. `--check` only verifies it. `--force` rebuilds it.
-`--source` installs this package from a pip spec or a local path instead of the source
-that the CLI was installed from. Use it, for example, with a local checkout during
-development.
+Verifies the local Python environment for running agent subprocesses (`--check` checks
+that `mistralai` is importable from the active environment). Because the agent loop
+uses the Apache-2.0 `mistralai` SDK directly, a separate agent virtual environment is
+no longer needed.
 
 ### `msreview app-check OWNER/REPO`
 

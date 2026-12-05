@@ -366,13 +366,9 @@ input and the precedence rules are in [docs/configuration.md](docs/configuration
 ## Limitations
 
 - **Mistral Workflows is in Public Preview.** Its APIs and behaviour can change. This
-  release pins `mistralai-workflows==3.19.0` and `mistralai==3.7.0`. Your workspace
-  must have Workflows access. `deepseek-v4-1-flash-1017` is a Public Preview model.
-- **Proprietary harness.** The agent environment installs `mistralai-agents`
-  (Apache-2.0). That package depends on `mistralai-vibe-harness` (declared
-  "Proprietary", ships a compiled core) and `mistralai-vibe-sdk` (no license
-  metadata). This project does not vendor or redistribute them: they come from PyPI
-  when you run `msreview setup` or the Action, under their publisher's terms. See [`NOTICE`](NOTICE).
+  release pins `mistralai-workflows==4.0.1` and `mistralai==3.11.0`. Set `local: "true"`
+  on the GitHub Action (or `--local` on the CLI) to run in-process without Mistral
+  Workflows or deployment records. `deepseek-v4-1-flash-1017` is a Public Preview model.
 - **Threads of fixed findings are not resolved automatically.** GitHub lets a token
   resolve a review thread only when it has **Contents: write**. That permission also
   lets the token push code, so we **do not recommend** granting it, and msreview always
@@ -381,17 +377,19 @@ input and the precedence rules are in [docs/configuration.md](docs/configuration
   hides its comment as resolved. You can resolve the thread yourself.
 - **Every PR comment starts a workflow run.** GitHub cannot filter `issue_comment`
   events by text, so each comment starts a run of the review workflow; its job is
-  skipped unless the comment holds `/msreview dismiss` by an owner, member or
-  collaborator (the bot's own summary edits start skipped runs too). Skipped runs
-  cost no runner minutes.
+  skipped unless the comment holds a `/msreview` command by an owner, member or
+  collaborator. Skipped runs cost no runner minutes.
 - **Fork PRs** need the separate `pull_request_target` template and a maintainer's
   approval for each push from an untrusted author, or an on-demand CLI review.
-- **Deployment records accumulate.** Each PR leaves about one inactive deployment
-  record in your workspace, and the API cannot delete these records. See
-  [docs/operations.md](docs/operations.md).
+- **Deployment records accumulate in Workflows mode.** Each PR leaves about one inactive
+  deployment record in your workspace when using Mistral Workflows, and the API cannot
+  delete these records. Pass `local: "true"` to the Action to avoid creating deployment
+  records. See [docs/operations.md](docs/operations.md).
 - **Findings can be wrong or missing.** The reviewer only comments: it never approves
   or requests changes. It does not replace human review.
-- No GitHub Enterprise Server support. Only `github.com` and `api.mistral.ai`.
+- **GitHub Enterprise Server** is supported via `GITHUB_API_URL` / `GITHUB_SERVER_URL`
+  (set automatically by GitHub Actions on GHES). The model API endpoint remains
+  `api.mistral.ai`.
 
 ## Documentation
 
