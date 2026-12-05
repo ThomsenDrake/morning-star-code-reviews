@@ -14,31 +14,30 @@ from morning_star_review.core.contract import (
 
 ALL_EFFORTS = ["default", "low", "medium", "high", "max"]
 
-# DESIGN 6.1: efforts the API accepts besides "default".
 EXPECTED_EFFORTS = {
+    "zai-glm-5-4": {"low", "high", "max"},
     "zai-glm-5-3": {"low", "high", "max"},
     "mistral-large-4": {"low", "medium", "high"},
     "zai-glm-5-3-flash": {"low", "high", "max"},
     "deepseek-v4-1-flash-1017": {"low", "high", "max"},
 }
 
-# ADDENDUM D, verbatim: (explorers, verifier, formatter), each (model, effort).
 EXPECTED_PRESETS = {
     "best": (
         [
-            ("zai-glm-5-3", "high"),
+            ("zai-glm-5-4", "high"),
             ("mistral-large-4", "high"),
             ("deepseek-v4-1-flash-1017", "high"),
         ],
-        ("zai-glm-5-3", "high"),
+        ("zai-glm-5-4", "high"),
         ("mistral-large-4", "low"),
     ),
     "balanced": (
-        [("zai-glm-5-3", "high")],
+        [("zai-glm-5-4", "high")],
         ("mistral-large-4", "high"),
         ("mistral-large-4", "low"),
     ),
-    "single": ([("zai-glm-5-3", "high")], None, ("mistral-large-4", "low")),
+    "single": ([("zai-glm-5-4", "high")], None, ("mistral-large-4", "low")),
     "fast": ([("zai-glm-5-3-flash", "high")], None, ("zai-glm-5-3-flash", "low")),
     "mistral": (
         [("mistral-large-4", "high")],
@@ -56,11 +55,18 @@ def test_model_table_matches_design() -> None:
     assert set(m.MODEL_TABLE) == set(EXPECTED_EFFORTS) == set(DEFAULT_ALLOWED_MODELS)
     for model, efforts in EXPECTED_EFFORTS.items():
         assert m.MODEL_TABLE[model].efforts == frozenset(efforts)
+    assert m.price("zai-glm-5-4") == (1.40, 4.40)
+    assert m.cached_price("zai-glm-5-4") == 0.14
     assert m.price("zai-glm-5-3") == (1.40, 4.40)
+    assert m.cached_price("zai-glm-5-3") == 0.14
     assert m.price("mistral-large-4") == (0.70, 2.10)
+    assert m.cached_price("mistral-large-4") == 0.07
     assert m.price("zai-glm-5-3-flash") == (0.15, 0.50)
+    assert m.cached_price("zai-glm-5-3-flash") == 0.03
     assert m.price("deepseek-v4-1-flash-1017") == (0.30, 1.20)
+    assert m.cached_price("deepseek-v4-1-flash-1017") == 0.006
     assert m.price("something-else") == m.UNKNOWN_MODEL_PRICE == (2.00, 6.00)
+    assert m.cached_price("something-else") == m.UNKNOWN_MODEL_PRICE[0] == 2.00
     assert all(info.lifecycle for info in m.MODEL_TABLE.values())
 
 
@@ -163,11 +169,12 @@ def test_model_error_is_a_value_error() -> None:
 
 
 def test_estimate_cost_at_list_price() -> None:
-    u = Usage(model="zai-glm-5-3", input_tokens=1_000_000, output_tokens=500_000)
-    assert m.estimate_cost("zai-glm-5-3", u) == pytest.approx(1.40 + 2.20)
-    # Cached input is charged at the full input price (it is part of input_tokens).
+    u = Usage(model="zai-glm-5-4", input_tokens=1_000_000, output_tokens=500_000)
+    assert m.estimate_cost("zai-glm-5-4", u) == pytest.approx(1.40 + 2.20)
     cached = Usage(model="x", input_tokens=1_000_000, cached_input_tokens=900_000)
-    assert m.estimate_cost("mistral-large-4", cached) == pytest.approx(0.70)
+    assert m.estimate_cost("mistral-large-4", cached) == pytest.approx(0.07 + 0.063)
+    glm_cached = Usage(model="zai-glm-5-4", input_tokens=1_000_000, cached_input_tokens=900_000)
+    assert m.estimate_cost("zai-glm-5-4", glm_cached) == pytest.approx(0.14 + 0.126)
     assert m.estimate_cost("unknown", Usage(model="u", output_tokens=1_000_000)) == pytest.approx(
         6.0
     )
@@ -178,7 +185,7 @@ def test_estimate_cost_never_undercounts_separately_reported_tokens() -> None:
     odd = Usage(
         model="m", input_tokens=10, cached_input_tokens=1_000_000, reasoning_tokens=1_000_000
     )
-    assert m.estimate_cost("mistral-large-4", odd) == pytest.approx(0.70 + 2.10)
+    assert m.estimate_cost("mistral-large-4", odd) == pytest.approx(0.07 + 2.10)
 
 
 def test_tool_call_limit_defaults_fast_models_lower() -> None:
@@ -202,7 +209,7 @@ def test_fast_models_have_a_default_not_a_ceiling() -> None:
     assert m.tool_call_limit("zai-glm-5-3-flash", 10, explicit=True) == 10
 
 
-@pytest.mark.parametrize("model", ["zai-glm-5-3", "mistral-large-4", "deepseek-v4-1-flash-1017"])
+@pytest.mark.parametrize("model", ["zai-glm-5-4", "mistral-large-4", "deepseek-v4-1-flash-1017"])
 def test_best_preset_gives_every_explorer_60_tool_calls(model: str) -> None:
     assert m.PRESETS["best"].explorer_tool_calls == 60
     assert m.tool_call_limit(model, 60, preset="best") == 60

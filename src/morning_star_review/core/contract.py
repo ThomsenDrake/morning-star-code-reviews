@@ -53,6 +53,7 @@ SEVERITY_ORDER: dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low": 
 """Lower rank = more severe. Use with ``severity_at_least``."""
 
 DEFAULT_ALLOWED_MODELS: tuple[str, ...] = (
+    "zai-glm-5-4",
     "zai-glm-5-3",
     "mistral-large-4",
     "zai-glm-5-3-flash",
@@ -734,6 +735,7 @@ class AgentJob(Contract):
     budgets: AgentBudgets
     price_in_per_m: float = Field(ge=0)
     price_out_per_m: float = Field(ge=0)
+    price_cached_in_per_m: float | None = Field(default=None, ge=0)
     changed_files: list[ChangedFileRef]
     meter_path: str
     coverage_path: str

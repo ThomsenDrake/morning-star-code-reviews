@@ -132,6 +132,7 @@ class Meter:
         *,
         price_in_per_m: float,
         price_out_per_m: float,
+        price_cached_in_per_m: float | None = None,
         path: Path | None = None,
         clock: Callable[[], float] = time.time,
         limits: RunLimits | None = None,
@@ -141,6 +142,9 @@ class Meter:
         self.budgets = budgets
         self.price_in = price_in_per_m
         self.price_out = price_out_per_m
+        self.price_cached_in = (
+            price_in_per_m if price_cached_in_per_m is None else price_cached_in_per_m
+        )
         self.path = path
         self.clock = clock
         self.limits = limits  # from job.json on every start; never persisted or paused
@@ -163,6 +167,7 @@ class Meter:
         budgets: AgentBudgets,
         price_in_per_m: float,
         price_out_per_m: float,
+        price_cached_in_per_m: float | None = None,
         path: Path | None,
         clock: Callable[[], float] = time.time,
         limits: RunLimits | None = None,
@@ -194,6 +199,7 @@ class Meter:
             budgets,
             price_in_per_m=price_in_per_m,
             price_out_per_m=price_out_per_m,
+            price_cached_in_per_m=price_cached_in_per_m,
             path=path,
             clock=clock,
             limits=limits,
@@ -229,8 +235,15 @@ class Meter:
         chars = s.prompt_chars + s.tool_output_chars + s.assistant_chars
         return max(chars // CHARS_PER_TOKEN, s.last_input_tokens)
 
-    def call_cost(self, tokens_in: int, tokens_out: int) -> float:
-        return (tokens_in * self.price_in + tokens_out * self.price_out) / 1_000_000
+    def call_cost(self, tokens_in: int, tokens_out: int, cached_in: int = 0) -> float:
+        cached = max(0, cached_in)
+        total_in = max(tokens_in, cached)
+        uncached_in = max(0, total_in - cached)
+        return (
+            uncached_in * self.price_in
+            + cached * self.price_cached_in
+            + tokens_out * self.price_out
+        ) / 1_000_000
 
     def projected_next_call_cost(self) -> float:
         return self.call_cost(self.context_estimate_tokens(), OUTPUT_ALLOWANCE_TOKENS)
@@ -548,7 +561,9 @@ class Meter:
                 s.output_tokens += tokens_out
                 s.reasoning_tokens += reasoning
                 s.last_input_tokens = tokens_in
-                s.cost_usd += self.call_cost(max(tokens_in, cached), max(tokens_out, reasoning))
+                s.cost_usd += self.call_cost(
+                    max(tokens_in, cached), max(tokens_out, reasoning), cached_in=cached
+                )
             self.save()
         if text.strip() and self.on_text is not None:
             self.on_text(text)

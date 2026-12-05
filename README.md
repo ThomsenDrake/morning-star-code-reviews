@@ -300,9 +300,9 @@ see [docs/cli.md](docs/cli.md#posting-as-your-app). All commands and flags are i
 
 | Preset | Explorers (effort) | Verifier | When to use |
 |---|---|---|---|
-| **`best`** (default) | `zai-glm-5-3`, `mistral-large-4`, `deepseek-v4-1-flash-1017` (all high), in parallel | `zai-glm-5-3` (high) | Highest confidence: three model families vote, one verifies |
-| `balanced` | `zai-glm-5-3` (high) | `mistral-large-4` (high) | One explorer, checked by a different family |
-| `single` | `zai-glm-5-3` (high) | none | Lower cost and latency |
+| **`best`** (default) | `zai-glm-5-4`, `mistral-large-4`, `deepseek-v4-1-flash-1017` (all high), in parallel | `zai-glm-5-4` (high) | Highest confidence: three model families vote, one verifies |
+| `balanced` | `zai-glm-5-4` (high) | `mistral-large-4` (high) | One explorer, checked by a different family |
+| `single` | `zai-glm-5-4` (high) | none | Lower cost and latency |
 | `fast` | `zai-glm-5-3-flash` (high) | none | Lowest cost |
 | `mistral` | `mistral-large-4` (high) | `mistral-large-4` (high) | Mistral's own model only |
 

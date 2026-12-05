@@ -49,8 +49,8 @@ async def test_posted_fresh_review(harness: Harness) -> None:
     assert outcome["status"] == "posted"
     assert (h.run_dir / "report" / "findings.json").is_file()
     assert (h.run_dir / "anchors.json").is_file()
-    job = json.loads((h.run_dir / "explore-zai-glm-5-3" / "job.json").read_text())
-    assert job["phase"] == "explore" and job["model"] == "zai-glm-5-3"
+    job = json.loads((h.run_dir / "explore-zai-glm-5-4" / "job.json").read_text())
+    assert job["phase"] == "explore" and job["model"] == "zai-glm-5-4"
 
 
 async def test_inline_anchor_matches_the_evidence_line(harness: Harness) -> None:

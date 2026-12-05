@@ -82,7 +82,7 @@ inputs:
   allowed-models:
     description: Comma-separated models the run may use.
     required: false
-    default: "zai-glm-5-3,mistral-large-4,zai-glm-5-3-flash,deepseek-v4-1-flash-1017"
+    default: "zai-glm-5-4,zai-glm-5-3,mistral-large-4,zai-glm-5-3-flash,deepseek-v4-1-flash-1017"
   review-drafts:
     description: "true | false: review draft pull requests."
     required: false

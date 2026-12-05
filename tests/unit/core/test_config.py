@@ -184,12 +184,12 @@ def test_defaults_without_file() -> None:
     assert warnings == []
     assert cfg.preset == "best"
     assert explorers(cfg) == [
-        ("zai-glm-5-3", "high"),
+        ("zai-glm-5-4", "high"),
         ("mistral-large-4", "high"),
         ("deepseek-v4-1-flash-1017", "high"),
     ]
     assert cfg.roles.verifier is not None
-    assert (cfg.roles.verifier.model, cfg.roles.verifier.effort) == ("zai-glm-5-3", "high")
+    assert (cfg.roles.verifier.model, cfg.roles.verifier.effort) == ("zai-glm-5-4", "high")
     assert (cfg.roles.formatter_model, cfg.roles.formatter_effort) == ("mistral-large-4", "low")
     b = cfg.budgets
     assert (b.max_cost_usd, b.max_tool_calls, b.explorer_minutes) == (10.0, 60, 15)
@@ -205,10 +205,10 @@ def test_defaults_without_file() -> None:
 @pytest.mark.parametrize(
     ("preset", "expected_explorers", "verifier", "formatter"),
     [
-        ("single", [("zai-glm-5-3", "high")], None, ("mistral-large-4", "low")),
+        ("single", [("zai-glm-5-4", "high")], None, ("mistral-large-4", "low")),
         (
             "balanced",
-            [("zai-glm-5-3", "high")],
+            [("zai-glm-5-4", "high")],
             ("mistral-large-4", "high"),
             ("mistral-large-4", "low"),
         ),
@@ -299,14 +299,14 @@ def test_rejected_model_falls_back_with_warning() -> None:
     cfg, warnings = resolve(
         None, RunOverrides(preset="single", explorer_model="mistral-large-latest"), trusted()
     )
-    assert explorers(cfg) == [("zai-glm-5-3", "high")]
+    assert explorers(cfg) == [("zai-glm-5-4", "high")]
     assert any("Mistral Large 3" in w and "mistral-large-4" in w for w in warnings)
 
 
 def test_all_invalid_override_falls_back_to_preset_explorers() -> None:
     cfg, warnings = resolve(None, RunOverrides(explorer_model="acme-7b"), trusted())
     assert [m for m, _ in explorers(cfg)] == [
-        "zai-glm-5-3",
+        "zai-glm-5-4",
         "mistral-large-4",
         "deepseek-v4-1-flash-1017",
     ]
@@ -322,11 +322,10 @@ def test_partially_invalid_ensemble_keeps_valid_members() -> None:
 def test_restricted_allow_list_shapes_every_role() -> None:
     pol = trusted(allowed_models=["mistral-large-4"])
     cfg, warnings = resolve(None, RunOverrides(), pol)
-    # best preset: only the allowed explorer survives; verifier falls back to it.
     assert explorers(cfg) == [("mistral-large-4", "high")]
     assert cfg.roles.verifier is not None and cfg.roles.verifier.model == "mistral-large-4"
     assert cfg.roles.formatter_model == "mistral-large-4"
-    assert any("zai-glm-5-3" in w for w in warnings)
+    assert any("zai-glm-5-4" in w for w in warnings)
 
 
 def test_no_usable_preset_model_uses_first_allowed() -> None:
@@ -359,9 +358,8 @@ def test_unknown_model_when_allowed_gets_default_effort() -> None:
 
 def test_effort_per_model_with_fallback() -> None:
     cfg, warnings = resolve(repo("reasoning_effort:\n  explorer: max\n"), RunOverrides(), trusted())
-    # Large 4 does not accept "max": it keeps the preset value, with a warning.
     assert explorers(cfg) == [
-        ("zai-glm-5-3", "max"),
+        ("zai-glm-5-4", "max"),
         ("mistral-large-4", "high"),
         ("deepseek-v4-1-flash-1017", "max"),
     ]
@@ -382,8 +380,7 @@ def test_effort_override_beats_repo_and_is_validated() -> None:
     cfg, warnings = resolve(
         repo("preset: single\n" + efforts), RunOverrides(explorer_effort="medium"), trusted()
     )
-    # GLM rejects "medium" from the override; the repo's "low" is next in line.
-    assert explorers(cfg) == [("zai-glm-5-3", "low")]
+    assert explorers(cfg) == [("zai-glm-5-4", "low")]
     assert cfg.roles.formatter_effort == "medium"
     assert any("medium" in w for w in warnings)
 
@@ -418,14 +415,14 @@ def test_explicit_run_preset_replaces_the_repo_file_models() -> None:
     cfg, warnings = resolve(repo(REPO_MODELS), RunOverrides(preset="best"), trusted())
     assert cfg.preset == "best"
     assert explorers(cfg) == [
-        ("zai-glm-5-3", "high"),
+        ("zai-glm-5-4", "high"),
         ("mistral-large-4", "high"),
         ("deepseek-v4-1-flash-1017", "high"),
     ]
     assert cfg.roles.verifier is not None
-    assert (cfg.roles.verifier.model, cfg.roles.verifier.effort) == ("zai-glm-5-3", "high")
+    assert (cfg.roles.verifier.model, cfg.roles.verifier.effort) == ("zai-glm-5-4", "high")
     assert (cfg.roles.formatter_model, cfg.roles.formatter_effort) == ("mistral-large-4", "low")
-    assert cfg.budgets.max_tool_calls == 40  # budgets are not model settings: still lowered
+    assert cfg.budgets.max_tool_calls == 40
     assert len(warnings) == 1
     assert "models, reasoning_effort, verify" in warnings[0] and "best preset" in warnings[0]
 
@@ -436,7 +433,7 @@ def test_explicit_run_preset_replaces_the_repo_ensemble_and_verify_switch() -> N
     )
     cfg, warnings = resolve(file, RunOverrides(preset="fast"), trusted())
     assert explorers(cfg) == [("zai-glm-5-3-flash", "high")]
-    assert cfg.roles.verifier is None  # fast has no verifier; the repo cannot add one here
+    assert cfg.roles.verifier is None
     assert not cfg.roles.ensemble
     assert any("ensemble, verify" in w for w in warnings)
     off = repo("verify:\n  enabled: false\n")
@@ -449,7 +446,7 @@ def test_run_preset_equal_to_the_repo_preset_still_replaces_repo_models() -> Non
     cfg, _ = resolve(file, RunOverrides(), trusted())
     assert cfg.roles.verifier is not None and cfg.roles.verifier.model == "mistral-large-4"
     cfg, warnings = resolve(file, RunOverrides(preset="best"), trusted())
-    assert cfg.roles.verifier is not None and cfg.roles.verifier.model == "zai-glm-5-3"
+    assert cfg.roles.verifier is not None and cfg.roles.verifier.model == "zai-glm-5-4"
     assert any("models" in w for w in warnings)
 
 
@@ -583,7 +580,7 @@ def test_verify_override_wins_and_named_but_disabled_warns() -> None:
 
 def test_invalid_verifier_model_falls_back_to_preset() -> None:
     cfg, warnings = resolve(None, RunOverrides(verifier_model="mistral-large-latest"), trusted())
-    assert cfg.roles.verifier is not None and cfg.roles.verifier.model == "zai-glm-5-3"
+    assert cfg.roles.verifier is not None and cfg.roles.verifier.model == "zai-glm-5-4"
     assert any("verifier model" in w for w in warnings)
 
 

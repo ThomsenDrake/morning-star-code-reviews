@@ -25,6 +25,7 @@ __all__ = [
     "ModelError",
     "ModelInfo",
     "Preset",
+    "cached_price",
     "estimate_cost",
     "is_known",
     "price",
@@ -50,29 +51,40 @@ class ModelInfo:
     """
 
     efforts: frozenset[str]
-    price_in: float  # USD per 1M input tokens (list price)
-    price_out: float  # USD per 1M output tokens (list price)
+    price_in: float
+    price_out: float
     lifecycle: str
     default_tool_calls: int | None = None
+    price_cached_in: float | None = None
 
 
 MODEL_TABLE: dict[str, ModelInfo] = {
+    "zai-glm-5-4": ModelInfo(
+        efforts=frozenset({"low", "high", "max"}),
+        price_in=1.40,
+        price_out=4.40,
+        price_cached_in=0.14,
+        lifecycle="GA, third-party (about one month deprecation notice), multimodal",
+    ),
     "zai-glm-5-3": ModelInfo(
         efforts=frozenset({"low", "high", "max"}),
         price_in=1.40,
         price_out=4.40,
+        price_cached_in=0.14,
         lifecycle="GA, third-party (about one month deprecation notice), text only",
     ),
     "mistral-large-4": ModelInfo(
         efforts=frozenset({"low", "medium", "high"}),
         price_in=0.70,
         price_out=2.10,
+        price_cached_in=0.07,
         lifecycle="GA",
     ),
     "zai-glm-5-3-flash": ModelInfo(
         efforts=frozenset({"low", "high", "max"}),
         price_in=0.15,
         price_out=0.50,
+        price_cached_in=0.03,
         lifecycle="GA, third-party",
         default_tool_calls=25,
     ),
@@ -80,6 +92,7 @@ MODEL_TABLE: dict[str, ModelInfo] = {
         efforts=frozenset({"low", "high", "max"}),
         price_in=0.30,
         price_out=1.20,
+        price_cached_in=0.006,
         lifecycle="Public Preview, third-party",
         default_tool_calls=25,
     ),
@@ -115,25 +128,25 @@ PRESETS: dict[PresetName, Preset] = {
     "best": Preset(
         name="best",
         explorers=(
-            _role("zai-glm-5-3", "high"),
+            _role("zai-glm-5-4", "high"),
             _role("mistral-large-4", "high"),
             _role("deepseek-v4-1-flash-1017", "high"),
         ),
-        verifier=_role("zai-glm-5-3", "high"),
+        verifier=_role("zai-glm-5-4", "high"),
         formatter=_role("mistral-large-4", "low"),
         description="three explorers in parallel, merged, then verified",
         explorer_tool_calls=60,
     ),
     "balanced": Preset(
         name="balanced",
-        explorers=(_role("zai-glm-5-3", "high"),),
+        explorers=(_role("zai-glm-5-4", "high"),),
         verifier=_role("mistral-large-4", "high"),
         formatter=_role("mistral-large-4", "low"),
         description="one explorer, then a verifier from a different model family",
     ),
     "single": Preset(
         name="single",
-        explorers=(_role("zai-glm-5-3", "high"),),
+        explorers=(_role("zai-glm-5-4", "high"),),
         verifier=None,
         formatter=_role("mistral-large-4", "low"),
         description="one explorer, no verification",
@@ -219,17 +232,28 @@ def price(model: str) -> tuple[float, float]:
     return (info.price_in, info.price_out)
 
 
+def cached_price(model: str) -> float:
+    """List price for cached input tokens in USD per 1M tokens."""
+    info = MODEL_TABLE.get(model)
+    if info is None:
+        return UNKNOWN_MODEL_PRICE[0]
+    return info.price_in if info.price_cached_in is None else info.price_cached_in
+
+
 def estimate_cost(model: str, usage: Usage) -> float:
-    """Cost estimate at list price. Cached input is charged at the full input price.
+    """Cost estimate at list price, charging cached input at the model's cached rate.
 
     ``input_tokens`` is expected to include cached tokens and ``output_tokens`` to
     include reasoning tokens; the max() keeps the estimate from going low if a
     provider reports them separately.
     """
     price_in, price_out = price(model)
-    tokens_in = max(usage.input_tokens, usage.cached_input_tokens)
+    price_cached = cached_price(model)
+    cached_in = max(0, usage.cached_input_tokens)
+    total_in = max(usage.input_tokens, cached_in)
+    uncached_in = max(0, total_in - cached_in)
     tokens_out = max(usage.output_tokens, usage.reasoning_tokens)
-    return (tokens_in * price_in + tokens_out * price_out) / 1_000_000
+    return (uncached_in * price_in + cached_in * price_cached + tokens_out * price_out) / 1_000_000
 
 
 def tool_call_limit(

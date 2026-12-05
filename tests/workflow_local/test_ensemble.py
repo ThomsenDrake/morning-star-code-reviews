@@ -14,7 +14,7 @@ from morning_star_review.core.contract import DraftFinding, FinalFinding, Format
 
 pytestmark = pytest.mark.timeout(120)
 
-GLM, LARGE, DEEPSEEK = "zai-glm-5-3", "mistral-large-4", "deepseek-v4-1-flash-1017"
+GLM, LARGE, DEEPSEEK = "zai-glm-5-4", "mistral-large-4", "deepseek-v4-1-flash-1017"
 OPENED = ["app/db.py", "app/handlers.py", "app/service.py"]
 
 
