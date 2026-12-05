@@ -100,6 +100,7 @@ def _add_review_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--telemetry", action="store_true")
     p.add_argument("--fail-on", choices=FAIL_ON, default=None)
     p.add_argument("--no-labels", action="store_true", help="do not set verdict labels")
+    p.add_argument("--no-checks", action="store_true", help="do not publish GitHub Check Runs")
     p.add_argument("--no-suggestions", action="store_true", help="no suggestion blocks")
     p.add_argument("--keep-run-dir", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--agent-python", default=None, help=argparse.SUPPRESS)
@@ -310,6 +311,7 @@ def build_policy(
     allowed_models: list[str] | None = None,
     review_drafts: bool = False,
     labels: bool = True,
+    checks: bool = True,
     suggestions: bool = True,
     default_preset: str | None = None,
 ) -> OperatorPolicy:
@@ -328,6 +330,7 @@ def build_policy(
         "trust_repo_config_models": trust_repo_config,
         "review_drafts": review_drafts,
         "labels": labels,
+        "checks": checks,
         "suggestions": suggestions,
     }
     if default_preset is not None:
@@ -531,6 +534,7 @@ def cmd_review(args: argparse.Namespace, env: Mapping[str, str] | None = None) -
         overrides=overrides,
         allowed_models=settings.allowed_models,
         labels=not args.no_labels,
+        checks=not args.no_checks,
         suggestions=not args.no_suggestions,
         default_preset=settings.preset,
     )
@@ -644,6 +648,7 @@ def _ci_settings(env: Mapping[str, str]) -> dict[str, Any]:
         "telemetry": bool(_opt_bool(get("TELEMETRY"), "telemetry")),
         "verbose": bool(_opt_bool(get("VERBOSE"), "verbose")),
         "labels": _opt_bool(get("LABELS"), "labels") is not False,
+        "checks": _opt_bool(get("CHECKS"), "checks") is not False,
         "suggestions": _opt_bool(get("SUGGESTIONS"), "suggestions") is not False,
         "review_drafts": bool(_opt_bool(get("REVIEW_DRAFTS"), "review-drafts")),
         "allowed_models": _csv(get("ALLOWED_MODELS")),
@@ -767,6 +772,7 @@ def cmd_ci(env: dict[str, str] | os._Environ[str] | None = None) -> int:
             allowed_models=s["allowed_models"],
             review_drafts=s["review_drafts"],
             labels=s["labels"],
+            checks=s["checks"],
             suggestions=s["suggestions"],
         )
         agent_python = (
@@ -896,6 +902,8 @@ def cmd_app_check(repo: str) -> int:
         return 1
     if not res.can_label:
         print("Note: without Issues: write the verdict labels cannot be set.")
+    if not res.can_check:
+        print("Note: without Checks: write the GitHub Check Run cannot be published.")
     return 0
 
 

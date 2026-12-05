@@ -47,6 +47,8 @@ class FakeGitHub:
     pending: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
     repo_labels: dict[str, dict[str, Any]] = field(default_factory=dict)
     pr_labels: list[str] = field(default_factory=list)
+    check_runs: list[dict[str, Any]] = field(default_factory=list)
+    checks_forbidden: bool = False
     collaborators: dict[str, str] = field(default_factory=dict)  # login -> role_name
     resolved: dict[str, str | None] = field(default_factory=dict)  # thread id -> resolver
     minimized: set[str] = field(default_factory=set)  # node ids
@@ -104,6 +106,7 @@ class FakeGitHub:
                 "reviews": self.reviews,
                 "pr_labels": sorted(self.pr_labels),
                 "repo_labels": self.repo_labels,
+                "check_runs": self.check_runs,
                 "resolved": self.resolved,
                 "minimized": sorted(self.minimized),
             }
@@ -321,6 +324,57 @@ class FakeGitHub:
                 return httpx.Response(404, json={"message": "Not Found"})
             legacy = {"maintain": "write", "triage": "read"}.get(role, role)
             return httpx.Response(200, json={"permission": legacy, "role_name": role})
+        cm = re.fullmatch(r"/commits/([^/]+)/check-runs", sub)
+        if cm and m == "GET":
+            if self.checks_forbidden:
+                return httpx.Response(
+                    403, json={"message": "Resource not accessible by integration"}
+                )
+            sha = cm.group(1)
+            q = parse_qs(request.url.query.decode("utf-8"))
+            wanted_name = (q.get("check_name") or [None])[0]
+            runs = [
+                r
+                for r in self.check_runs
+                if r["head_sha"] == sha and (wanted_name is None or r["name"] == wanted_name)
+            ]
+            return httpx.Response(200, json={"total_count": len(runs), "check_runs": runs})
+        if sub == "/check-runs" and m == "POST":
+            if self.checks_forbidden:
+                return httpx.Response(
+                    403, json={"message": "Resource not accessible by integration"}
+                )
+            cid = self._id()
+            slug = BOT[: -len("[bot]")] if BOT.endswith("[bot]") else BOT
+            run = {
+                "id": cid,
+                "name": body["name"],
+                "head_sha": body["head_sha"],
+                "status": body.get("status", "completed"),
+                "conclusion": body.get("conclusion"),
+                "details_url": body.get("details_url"),
+                "external_id": body.get("external_id"),
+                "output": dict(body.get("output") or {}),
+                "app": {"slug": slug},
+            }
+            self.check_runs.append(run)
+            return httpx.Response(201, json=run)
+        um = re.fullmatch(r"/check-runs/(\d+)", sub)
+        if um and m == "PATCH":
+            if self.checks_forbidden:
+                return httpx.Response(
+                    403, json={"message": "Resource not accessible by integration"}
+                )
+            cid = int(um.group(1))
+            run = next((r for r in self.check_runs if r["id"] == cid), None)
+            if run is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            for k in ("status", "conclusion", "details_url", "external_id"):
+                if k in body:
+                    run[k] = body[k]
+            if "output" in body:
+                run["output"] = dict(body["output"])
+            return httpx.Response(200, json=run)
         return httpx.Response(404, json={"message": f"fake: no route {m} {sub}"})
 
     def _review(self, review_id: int) -> dict[str, Any] | None:

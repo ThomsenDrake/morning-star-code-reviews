@@ -31,6 +31,7 @@ still produced, but only as the Action's step summary and artifact, or as CLI ou
    | **Contents** | Read-only | Fetch the PR's commits and read the repository config file at the base commit |
    | **Pull requests** | Read and write | Read the PR; post the review, its inline comments, replies and the summary comment |
    | **Issues** | Read and write | Create the `msreview: …` status labels and set them on the PR |
+   | **Checks** | Read and write *(optional, recommended)* | Publish a `Morning Star Code Review` Check Run on each reviewed or skipped-draft commit (compatible with branch protection) |
    | **Metadata** | Read-only | Mandatory for every App |
 
    Leave everything else at "No access". Do not subscribe to any events. Do not grant

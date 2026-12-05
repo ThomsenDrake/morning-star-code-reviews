@@ -61,6 +61,7 @@ class EarlySkip:
     skip: SkipReason
     head_sha: str
     prior_verdict: Verdict | None = None  # the verdict of the review already posted
+    checks: bool = True
 
 
 async def early_skip(req: ReviewRequest, gh: GitHubHttp, bot_login: str | None) -> EarlySkip | None:
@@ -110,7 +111,7 @@ async def early_skip(req: ReviewRequest, gh: GitHubHttp, bot_login: str | None) 
     if skip is None:
         return None
     verdict = prior.verdict if skip == "already_reviewed" and prior is not None else None
-    return EarlySkip(skip, head_sha, verdict)
+    return EarlySkip(skip, head_sha, verdict, checks=cfg.checks)
 
 
 def save_snapshot(run_dir: Path, sealed: PrSnapshot) -> None:

@@ -1007,7 +1007,7 @@ class _Run:
         from morning_star_review.github.publish import SKIP_REASONS
 
         _say(f"msreview: skip={early.skip} head={early.head_sha[:7]} (no worker started)")
-        return ReviewOutcome(
+        outcome = ReviewOutcome(
             status="superseded" if early.skip == "superseded" else "skipped",
             reason=SKIP_REASONS[early.skip],
             verdict=early.prior_verdict,
@@ -1016,6 +1016,54 @@ class _Run:
             execution_id=self.eid,
             notes=["Decided before starting a worker: no workflow execution was started."],
         )
+        if (
+            early.skip == "draft"
+            and early.checks
+            and self.cfg.policy.checks
+            and self.cfg.post != "never"
+        ):
+            if self.cfg.defer_publish_dir is not None:
+                from morning_star_review.deferred import DeferredPlan, SkipCheckInput, write_plan
+
+                write_plan(
+                    self.run_dir,
+                    DeferredPlan(
+                        kind="skip",
+                        execution_id=self.eid,
+                        skip=SkipCheckInput(
+                            owner=self.ref.owner,
+                            repo=self.ref.repo,
+                            head_sha=early.head_sha[:64],
+                            pr_url=self.req.pr_url,
+                            skip=early.skip,
+                            bot_login=self.secrets.bot_login,
+                            checks=True,
+                        ),
+                        outcome=outcome,
+                    ),
+                )
+            elif (
+                self.hooks.precheck is None and self.secrets.github_token and self.secrets.bot_login
+            ):
+                from morning_star_review.github.checks import (
+                    build_draft_skip_check,
+                    upsert_check_run,
+                )
+                from morning_star_review.github.http import GitHubHttp
+
+                slug = (
+                    self.secrets.bot_login[: -len("[bot]")]
+                    if self.secrets.bot_login.endswith("[bot]")
+                    else self.secrets.bot_login
+                )
+                spec = build_draft_skip_check(self.req.pr_url, early.head_sha[:64], self.eid)
+                async with GitHubHttp(self.secrets.github_token, timeout_s=10.0) as gh:
+                    notes = await upsert_check_run(
+                        gh, self.ref.owner, self.ref.repo, early.head_sha[:64], spec, app_slug=slug
+                    )
+                if notes:
+                    outcome = outcome.model_copy(update={"notes": [*outcome.notes, *notes][:50]})
+        return outcome
 
     async def run_on_worker(self) -> ReviewOutcome:
         from morning_star_review.core.runctx import set_run_context

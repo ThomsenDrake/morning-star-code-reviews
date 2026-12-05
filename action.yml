@@ -93,6 +93,12 @@ inputs:
       findings / incomplete). Needs Issues: write on the App.
     required: false
     default: "true"
+  checks:
+    description: >-
+      true | false: publish a "Morning Star Code Review" GitHub Check Run on the head
+      commit. Needs Checks: write on the App (gracefully skipped when not granted).
+    required: false
+    default: "true"
   suggestions:
     description: "true | false: add validated suggestion blocks to inline comments."
     required: false
@@ -250,6 +256,7 @@ runs:
         MSREVIEW_ALLOWED_MODELS: ${{ inputs.allowed-models }}
         MSREVIEW_REVIEW_DRAFTS: ${{ inputs.review-drafts }}
         MSREVIEW_LABELS: ${{ inputs.labels }}
+        MSREVIEW_CHECKS: ${{ inputs.checks }}
         MSREVIEW_SUGGESTIONS: ${{ inputs.suggestions }}
         MSREVIEW_FAIL_ON: ${{ inputs.fail-on }}
         MSREVIEW_DEADLINE_MINUTES: ${{ inputs.deadline-minutes }}
@@ -280,14 +287,32 @@ runs:
         permission-contents: read
         permission-pull-requests: write
         permission-issues: ${{ inputs.labels == 'true' && 'write' || '' }}
+        permission-checks: ${{ inputs.checks == 'true' && 'write' || '' }}
+
+    # Fallback when the App does not yet have Checks: write granted on the installation:
+    # mint the write token without permission-checks so posting still succeeds.
+    - id: token-write-fallback
+      if: ${{ always() && steps.token-write.outcome == 'failure' && inputs.checks == 'true' && inputs.client-id != '' && inputs.app-private-key != '' && inputs.post != 'never' }}
+      continue-on-error: true
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ github.event.repository.name }}
+        permission-contents: read
+        permission-pull-requests: write
+        permission-issues: ${{ inputs.labels == 'true' && 'write' || '' }}
 
     - id: publish
       if: ${{ always() && inputs.client-id != '' && inputs.app-private-key != '' && inputs.post != 'never' }}
       shell: bash
       env:
-        MSREVIEW_GITHUB_TOKEN: ${{ steps.token-write.outputs.token }}
-        MSREVIEW_APP_SLUG: ${{ steps.token-write.outputs.app-slug }}
-        MSREVIEW_TOKEN_STEP: ${{ steps.token-write.outcome || 'skipped' }}
+        MSREVIEW_GITHUB_TOKEN: ${{ steps.token-write.outputs.token || steps.token-write-fallback.outputs.token }}
+        MSREVIEW_APP_SLUG: ${{ steps.token-write.outputs.app-slug || steps.token-write-fallback.outputs.app-slug }}
+        MSREVIEW_TOKEN_STEP: >-
+          ${{ steps.token-write.outcome == 'success' && 'success' ||
+          steps.token-write-fallback.outcome || steps.token-write.outcome || 'skipped' }}
         MSREVIEW_PUBLISH_PLAN: ${{ steps.review.outputs.publish-plan }}
         MSREVIEW_FAIL_ON: ${{ inputs.fail-on }}
         MSREVIEW_REMOVE_LABEL: ${{ inputs.remove-label }}

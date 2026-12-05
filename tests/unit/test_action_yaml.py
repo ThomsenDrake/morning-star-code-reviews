@@ -47,7 +47,7 @@ def test_action_inputs_and_defaults() -> None:
         "explorer-model", "formatter-model", "explorer-effort", "verify", "verifier-model",
         "verifier-effort", "max-cost-usd", "max-tool-calls", "explorer-minutes",
         "verifier-max-tool-calls", "verifier-minutes", "allowed-models", "review-drafts",
-        "labels", "suggestions", "fail-on", "deadline-minutes", "telemetry", "pr-url",
+        "labels", "checks", "suggestions", "fail-on", "deadline-minutes", "telemetry", "pr-url",
         "expected-head-sha", "remove-label", "force",
     }  # fmt: skip
     assert set(inputs) == expected
@@ -171,6 +171,12 @@ def test_token_steps_read_before_and_write_after_the_review() -> None:
     assert w["permission-contents"] == "read"
     assert w["permission-pull-requests"] == "write"
     assert w["permission-issues"] == "${{ inputs.labels == 'true' && 'write' || '' }}"
+    assert w["permission-checks"] == "${{ inputs.checks == 'true' && 'write' || '' }}"
+    fallback = by_id("token-write-fallback")
+    assert fallback["uses"] == write["uses"]
+    assert fallback["continue-on-error"] is True
+    assert "steps.token-write.outcome == 'failure'" in fallback["if"]
+    assert "permission-checks" not in fallback["with"]
     for step in (read, write):
         assert step["continue-on-error"] is True
         assert CREDS in step["if"]
@@ -182,7 +188,7 @@ def test_token_steps_read_before_and_write_after_the_review() -> None:
 
 def test_private_key_only_in_the_token_steps() -> None:
     for step in steps_of(load(ACTION)):
-        if step.get("id") in ("token-read", "token-write"):
+        if step.get("id") in ("token-read", "token-write", "token-write-fallback"):
             assert step["with"]["private-key"] == "${{ inputs.app-private-key }}"
             continue
         # Elsewhere it may only be tested for emptiness in a condition.
@@ -199,9 +205,14 @@ def test_private_key_only_in_the_token_steps() -> None:
 def test_publish_step_env_matches_ci_publish() -> None:
     publish = by_id("publish")
     env = publish["env"]
-    assert env["MSREVIEW_GITHUB_TOKEN"] == "${{ steps.token-write.outputs.token }}"
-    assert env["MSREVIEW_APP_SLUG"] == "${{ steps.token-write.outputs.app-slug }}"
-    assert env["MSREVIEW_TOKEN_STEP"] == "${{ steps.token-write.outcome || 'skipped' }}"
+    assert (
+        env["MSREVIEW_GITHUB_TOKEN"]
+        == "${{ steps.token-write.outputs.token || steps.token-write-fallback.outputs.token }}"
+    )
+    assert env["MSREVIEW_APP_SLUG"] == (
+        "${{ steps.token-write.outputs.app-slug || steps.token-write-fallback.outputs.app-slug }}"
+    )
+    assert "steps.token-write-fallback.outcome" in env["MSREVIEW_TOKEN_STEP"]
     assert env["MSREVIEW_PUBLISH_PLAN"] == "${{ steps.review.outputs.publish-plan }}"
     assert env["MSREVIEW_REPORT_DIR"] == by_id("review")["env"]["MSREVIEW_REPORT_DIR"]
     assert env["MSREVIEW_PR_URL"] == by_id("review")["env"]["MSREVIEW_PR_URL"]

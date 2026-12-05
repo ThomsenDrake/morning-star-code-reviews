@@ -161,6 +161,7 @@ class RepoConfig(Contract):
     exclude: list[str] = Field(default_factory=list, max_length=100)
     summary: RepoSummary = Field(default_factory=RepoSummary)
     labels: bool = True
+    checks: bool = True
     suggestions: bool = True
     context: RepoContext = Field(default_factory=RepoContext)
 
@@ -613,6 +614,7 @@ def resolve(
         show_usage=file.summary.show_usage and policy.show_usage,
         preset=preset_name,
         labels=file.labels and policy.labels,
+        checks=file.checks and policy.checks,
         suggestions=file.suggestions and policy.suggestions,
         related_definitions=file.context.related_definitions,
     )

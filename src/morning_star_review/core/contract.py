@@ -116,6 +116,7 @@ class OperatorPolicy(Contract):
     verifier_tool_calls_cap: int = Field(default=30, ge=1, le=200)
     verifier_minutes_cap: int = Field(default=8, ge=1, le=25)
     labels: bool = True  # Action input `labels`; the repo file can only turn labels off
+    checks: bool = True  # Action input `checks`; the repo file can only turn checks off
     suggestions: bool = True  # Action input `suggestions`; the repo file can only turn them off
     # The operator's default preset (CLI user config ``[defaults] preset``). Not an explicit
     # run preset: a trusted repository file's preset and model settings win over it.
@@ -261,6 +262,7 @@ class ResolvedConfig(Contract):
     show_usage: bool = True
     preset: PresetName | None = None  # informational: the preset the roles started from
     labels: bool = True
+    checks: bool = True
     suggestions: bool = True
     related_definitions: bool = True
     # sha256 over the settings that change what a review finds; budgets, labels, the

@@ -202,11 +202,17 @@ async def test_report_mode_makes_no_requests(fake: FakeGitHub, tmp_path: Path) -
 
 
 async def test_skipped_snapshot_makes_no_requests(fake: FakeGitHub, tmp_path: Path) -> None:
-    for skip, status in (("draft", "skipped"), ("superseded", "superseded")):
-        snap = make_snap(tmp_path, skip=skip)
-        outcome = await run(fake, tmp_path, snap, None)
-        assert outcome.status == status and outcome.reason
+    sup = make_snap(tmp_path, skip="superseded")
+    outcome = await run(fake, tmp_path, sup, None)
+    assert outcome.status == "superseded" and outcome.reason
     assert fake.requests == []
+
+    draft = make_snap(tmp_path, skip="draft")
+    draft_outcome = await run(fake, tmp_path, draft, None)
+    assert draft_outcome.status == "skipped" and draft_outcome.reason
+    assert len(fake.check_runs) == 1
+    assert fake.check_runs[0]["conclusion"] == "skipped"
+    assert "/msreview review" in fake.check_runs[0]["output"]["summary"]
 
 
 async def test_forged_markers_are_ignored(fake: FakeGitHub, tmp_path: Path) -> None:
