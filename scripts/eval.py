@@ -44,6 +44,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from msreview_eval.benchmark import (
+    BENCHMARK_SUITE_FILE,
+    DEFAULT_PRESETS,
+    build_benchmark_repo,
+    diff_agent_outcome_to_eval,
+    load_benchmark_suite,
+    select_benchmark_cases,
+    validate_benchmark_case,
+)
 from msreview_eval.build import head_tree
 from msreview_eval.cases import CaseKey, load_cases, select_cases
 from msreview_eval.report import render_markdown
@@ -438,7 +447,27 @@ def _parser() -> argparse.ArgumentParser:
     score = sub.add_parser("score", help="score an existing raw directory")
     score.add_argument("--repo", help="owner/name to redact from the table")
 
-    for p in (run, score):
+    bench = sub.add_parser(
+        "benchmark",
+        help="run the offline 30-case open PR benchmark via `msreview diff --format agent`",
+    )
+    bench.add_argument(
+        "--suite",
+        type=Path,
+        default=BENCHMARK_SUITE_FILE,
+        help="path to benchmark suite YAML",
+    )
+    bench.add_argument(
+        "--presets",
+        default=",".join(DEFAULT_PRESETS),
+        help="comma-separated presets (default: best,balanced,mistral,single,fast)",
+    )
+    bench.add_argument("--msreview", default=shutil.which("msreview") or "msreview")
+    bench.add_argument("--timeout-minutes", type=float, default=15.0)
+    bench.add_argument("--extra-arg", action="append", default=[], help="passed to every run")
+    bench.add_argument("--dry-run", action="store_true", help="validate suite and print commands")
+
+    for p in (run, score, bench):
         p.add_argument("--cases", help="comma-separated case ids (default: the eval set)")
         p.add_argument("--raw-dir", type=Path, help="where raw CLI outputs live")
         p.add_argument("--out", type=Path, help="Markdown table to write")
@@ -514,6 +543,81 @@ def _cmd_score(args: argparse.Namespace, cases: dict[str, CaseKey]) -> int:
     return 0
 
 
+def _cmd_benchmark(args: argparse.Namespace) -> int:
+    suite = select_benchmark_cases(load_benchmark_suite(args.suite), _split(args.cases))
+    errors = [err for c in suite for err in validate_benchmark_case(c)]
+    if errors:
+        raise SystemExit("benchmark suite validation failed:\n" + "\n".join(errors))
+    presets = _split(args.presets) or list(DEFAULT_PRESETS)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    raw_dir = args.raw_dir or DEFAULT_RAW_ROOT / f"benchmark-{stamp}"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    case_keys: dict[str, CaseKey] = {c.id: c.to_case_key() for c in suite}
+    scores: list[RunScore] = []
+    for case in suite:
+        repo_dir = raw_dir / "repos" / case.id
+        base_sha, head_sha, _fix_sha = build_benchmark_repo(repo_dir, case)
+        head_lines = {p: text.splitlines() for p, text in case.head_files.items()}
+        for preset in presets:
+            cmd = [
+                args.msreview,
+                "diff",
+                f"{base_sha}..{head_sha}",
+                "--repo",
+                str(repo_dir),
+                "--preset",
+                preset,
+                "--format",
+                "agent",
+                *args.extra_arg,
+            ]
+            if args.dry_run:
+                print(" ".join(cmd))
+                continue
+            started = time.monotonic()
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=args.timeout_minutes * 60,
+                    check=False,
+                )
+                elapsed = time.monotonic() - started
+                raw_payload = parse_outcome(proc.stdout)
+                outcome = diff_agent_outcome_to_eval(raw_payload) if raw_payload else None
+                meta: dict[str, Any] = {"seconds": elapsed, "returncode": proc.returncode}
+                if outcome is None:
+                    meta["error"] = f"exit {proc.returncode}: no JSON outcome"
+                stderr = proc.stderr
+            except subprocess.TimeoutExpired:
+                outcome = None
+                stderr = ""
+                meta = {"seconds": time.monotonic() - started, "error": "timed out"}
+            scores.append(
+                score_run(
+                    case_keys[case.id],
+                    outcome,
+                    config=f"preset:{preset}",
+                    run=1,
+                    stderr=stderr,
+                    head=head_lines,
+                    meta=meta,
+                )
+            )
+    if args.dry_run:
+        return 0
+    out = args.out or Path("eval/results") / f"benchmark-{datetime.now(UTC).date().isoformat()}.md"
+    header = [
+        f"date: {datetime.now(UTC).date().isoformat()}",
+        f"msreview: {_version(args.msreview)}",
+        f"suite: {args.suite} ({len(suite)} cases)",
+        f"presets: {', '.join(presets)}",
+    ]
+    write_results(scores, case_keys, out, header, repo=None)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     # DESIGN's interface is `eval.py --models ... --cases ... --runs 3 --out ...`: no
@@ -521,6 +625,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if raw and raw[0].startswith("-") and raw[0] not in ("-h", "--help"):
         raw.insert(0, "run")
     args = _parser().parse_args(raw)
+    if args.command == "benchmark":
+        return _cmd_benchmark(args)
     cases = load_cases()
     if args.command == "run":
         return _cmd_run(args, cases)

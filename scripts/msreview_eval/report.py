@@ -30,6 +30,10 @@ class Aggregate:
     anchors_valid: int = 0
     forbidden_hits: int = 0
     refuted_bugs: int = 0
+    refuted_total: int = 0
+    findings_total: int = 0
+    clean_runs: int = 0
+    clean_fp_runs: int = 0
     passed: int = 0
     errors: int = 0
     complete_known: int = 0
@@ -38,6 +42,7 @@ class Aggregate:
     formatter_used: int = 0
     verdicts: Counter[str] = field(default_factory=Counter)
     cost: list[float] = field(default_factory=list)
+    cached_cost: list[float] = field(default_factory=list)
     seconds: list[float] = field(default_factory=list)
     input_tokens: list[int] = field(default_factory=list)
     cached_tokens: list[int] = field(default_factory=list)
@@ -55,6 +60,10 @@ class Aggregate:
             self.min_detected = (
                 s.n_detected if self.min_detected is None else min(self.min_detected, s.n_detected)
             )
+        else:
+            self.clean_runs += 1
+            if s.false_positives:
+                self.clean_fp_runs += 1
         self.false_positives += len(s.false_positives)
         self.cosmetic_hits += len(s.cosmetic_hits)
         self.stale_hits += len(s.stale_hits)
@@ -63,6 +72,8 @@ class Aggregate:
         self.anchors_valid += s.anchors_valid
         self.forbidden_hits += len(s.forbidden_hits)
         self.refuted_bugs += len(s.refuted_bugs)
+        self.refuted_total += s.refuted_total
+        self.findings_total += s.findings
         self.passed += s.passed
         self.errors += s.error is not None
         if s.complete is not None:
@@ -74,12 +85,53 @@ class Aggregate:
         self.verdicts[s.verdict or "-"] += 1
         if s.status is not None:
             self.cost.append(s.cost_usd)
+            self.cached_cost.append(s.cached_cost_usd)
             self.input_tokens.append(s.usage.input_tokens)
             self.cached_tokens.append(s.usage.cached_input_tokens)
             self.output_tokens.append(s.usage.output_tokens)
             self.tool_calls.append(s.usage.tool_calls)
         if s.seconds is not None:
             self.seconds.append(s.seconds)
+
+    @property
+    def precision(self) -> float | None:
+        denom = self.detected + self.false_positives
+        return (self.detected / denom) if denom else None
+
+    @property
+    def recall(self) -> float | None:
+        return (self.detected / self.bug_runs) if self.bug_runs else None
+
+    @property
+    def false_positive_rate(self) -> float | None:
+        return (self.clean_fp_runs / self.clean_runs) if self.clean_runs else None
+
+    @property
+    def verifier_refutation_rate(self) -> float | None:
+        denom = self.findings_total + self.refuted_total
+        return (self.refuted_total / denom) if denom else None
+
+    @property
+    def p50_seconds(self) -> float | None:
+        return percentile(self.seconds, 0.50)
+
+    @property
+    def p95_seconds(self) -> float | None:
+        return percentile(self.seconds, 0.95)
+
+
+def percentile(values: Sequence[float], q: float) -> float | None:
+    """Linear-interpolated percentile in ``[0.0, 1.0]``."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    pos = max(0.0, min(1.0, q)) * (len(ordered) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    frac = pos - lo
+    return ordered[lo] * (1.0 - frac) + ordered[hi] * frac
 
 
 def aggregate(scores: Iterable[RunScore]) -> Aggregate:
@@ -122,6 +174,32 @@ def _group(scores: Iterable[RunScore]) -> dict[tuple[str, str], list[RunScore]]:
     for s in scores:
         groups.setdefault((s.config, s.case), []).append(s)
     return groups
+
+
+def _fmt_rate(value: float | None) -> str:
+    return f"{100 * value:.1f}%" if value is not None else "-"
+
+
+def _fmt_sec(value: float | None) -> str:
+    return f"{value:.0f}s" if value is not None else "-"
+
+
+def benchmark_table(scores: Sequence[RunScore]) -> list[str]:
+    """Benchmark scorecard: precision, recall, clean FPR, verifier refutation, cost & p50/p95."""
+    lines = [
+        "| Config | Precision | Recall | Clean FPR | Verifier refutation"
+        " | Cache-adj. cost | List cost | p50 time | p95 time |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for config in sorted({s.config for s in scores}):
+        agg = aggregate(s for s in scores if s.config == config)
+        lines.append(
+            f"| {_cell(config)} | {_fmt_rate(agg.precision)} | {_fmt_rate(agg.recall)}"
+            f" | {_fmt_rate(agg.false_positive_rate)} | {_fmt_rate(agg.verifier_refutation_rate)}"
+            f" | {_mean_money(agg.cached_cost)} | {_mean_money(agg.cost)}"
+            f" | {_fmt_sec(agg.p50_seconds)} | {_fmt_sec(agg.p95_seconds)} |"
+        )
+    return lines
 
 
 def summary_table(scores: Sequence[RunScore]) -> list[str]:
@@ -219,6 +297,7 @@ def render_markdown(
     if header:
         lines.append("")
     lines += ["## Summary by configuration", "", *summary_table(scores), ""]
+    lines += ["## Benchmark metrics", "", *benchmark_table(scores), ""]
     for case_id in sorted({s.case for s in scores}):
         case = cases[case_id]
         lines += [f"## {case.case.upper()}: {case.name}", ""]
