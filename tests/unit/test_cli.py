@@ -169,8 +169,9 @@ def test_read_token_modes() -> None:
 
 
 def test_agent_python_resolution(tmp_path: Path) -> None:
-    with pytest.raises(cli.UsageError, match="msreview setup"):
-        cli.resolve_agent_python(None, {"HOME": str(tmp_path)}, None)
+    import sys
+
+    assert cli.resolve_agent_python(None, {"HOME": str(tmp_path)}, None) == sys.executable
     with pytest.raises(cli.UsageError, match="does not exist"):
         cli.resolve_agent_python(str(tmp_path / "nope"), {}, None)
     py = tmp_path / "py"
@@ -460,6 +461,12 @@ def test_ci_defer_publish_dir(tmp_path: Path) -> None:
     assert cli._ci_settings(env)["defer_publish_dir"] == (tmp_path / "publish").resolve()
     env = ci_env(tmp_path, MSREVIEW_DEFER_PUBLISH_DIR=str(tmp_path / "p"), MSREVIEW_POST="never")
     assert cli._ci_settings(env)["defer_publish_dir"] is None
+
+
+def test_ci_local_flag(tmp_path: Path) -> None:
+    assert cli._ci_settings(ci_env(tmp_path))["local"] is False
+    assert cli._ci_settings(ci_env(tmp_path, MSREVIEW_LOCAL="true"))["local"] is True
+    assert cli._ci_settings(ci_env(tmp_path, MSREVIEW_LOCAL="false"))["local"] is False
 
 
 def _cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:

@@ -140,6 +140,12 @@ inputs:
       or the pull request is a draft.
     required: false
     default: "false"
+  local:
+    description: >-
+      true | false: run the workflow in-process on the GitHub Actions runner without
+      creating a Mistral Workflows deployment.
+    required: false
+    default: "false"
 
 outputs:
   status:
@@ -191,23 +197,15 @@ runs:
         # usually empty: the workflow needs no checkout).
         working-directory: ${{ github.action_path }}
 
-    - name: Install morning-star-code-reviews (two environments, one lock)
+    - name: Install morning-star-code-reviews
       shell: bash
       env:
         UV_NO_CONFIG: "1"
-        MSREVIEW_EVENT_NAME: ${{ github.event_name }}
-        MSREVIEW_COMMENT_BODY: ${{ github.event.comment.body }}
       run: |
         set -euo pipefail
         unset UV_INDEX_URL UV_DEFAULT_INDEX UV_EXTRA_INDEX_URL UV_INDEX_STRATEGY PIP_INDEX_URL
-        UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-worker" \
+        UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv" \
           uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable
-        if [ "$MSREVIEW_EVENT_NAME" != "issue_comment" ] || \
-          "$RUNNER_TEMP/msreview/venv-worker/bin/python" -c \
-          'import os, sys; from morning_star_review.github.commands import parse_review_command; sys.exit(0 if parse_review_command(os.environ.get("MSREVIEW_COMMENT_BODY", "")) else 1)'; then
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-agent" \
-            uv sync --project "$GITHUB_ACTION_PATH" --frozen --no-dev --no-editable --extra agent
-        fi
 
     - id: review
       shell: bash
@@ -221,7 +219,7 @@ runs:
           ${{ steps.token-read.conclusion == 'success' &&
           format('{0}/msreview/publish', runner.temp) || '' }}
         MSREVIEW_READ_TOKEN: ${{ github.token }}
-        MSREVIEW_AGENT_PYTHON: ${{ runner.temp }}/msreview/venv-agent/bin/python
+        MSREVIEW_AGENT_PYTHON: ${{ runner.temp }}/msreview/venv/bin/python
         MSREVIEW_REPORT_DIR: ${{ runner.temp }}/msreview/report
         MSREVIEW_RUN_ROOT: ${{ runner.temp }}/msreview/runs
         MSREVIEW_PR_URL: >-
@@ -233,6 +231,7 @@ runs:
         MSREVIEW_COMMENT_BODY: ${{ github.event.comment.body }}
         MSREVIEW_COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
         MSREVIEW_FORCE: ${{ inputs.force }}
+        MSREVIEW_LOCAL: ${{ inputs.local }}
         # The event's head SHA only binds the run when the run reviews the event's PR.
         MSREVIEW_HEAD_SHA: >-
           ${{ inputs.expected-head-sha || ((inputs.pr-url == '' ||
@@ -263,7 +262,7 @@ runs:
         MSREVIEW_TELEMETRY: ${{ inputs.telemetry }}
         MSREVIEW_REMOVE_LABEL: ${{ inputs.remove-label }}
       run: |
-        "$RUNNER_TEMP/msreview/venv-worker/bin/msreview" ci &
+        "$RUNNER_TEMP/msreview/venv/bin/msreview" ci &
         pid=$!
         # Actions signals only this shell; pass SIGTERM on so the driver can terminate
         # its execution and stop its worker.
@@ -321,7 +320,7 @@ runs:
           github.event.issue.pull_request.html_url }}
         MSREVIEW_REPORT_DIR: ${{ runner.temp }}/msreview/report
       run: |
-        msreview="$RUNNER_TEMP/msreview/venv-worker/bin/msreview"
+        msreview="$RUNNER_TEMP/msreview/venv/bin/msreview"
         if [ ! -x "$msreview" ]; then
           echo "msreview is not installed (an earlier step failed); nothing to publish."
           exit 0

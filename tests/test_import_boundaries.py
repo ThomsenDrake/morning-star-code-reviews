@@ -247,7 +247,7 @@ def _venv_python(kind: str) -> Path:
     override = os.environ.get(f"MSREVIEW_TEST_{kind.upper()}_PYTHON")
     if override:
         return Path(override)
-    return REPO_ROOT / (".venv" if kind == "worker" else ".venv-agent") / "bin" / "python"
+    return REPO_ROOT / ".venv" / "bin" / "python"
 
 
 def _python_or_skip(kind: str) -> Path:
@@ -342,7 +342,7 @@ def test_worker_venv_has_no_agent_sdk_or_plugin(tmp_path: Path) -> None:
 
 
 def test_agent_venv_can_import_agent_sdk_and_runner(tmp_path: Path) -> None:
-    py = _python_or_skip("agent")
-    errors, loaded = _probe(py, ["mistralai.agents", f"{PKG}.agent"], tmp_path)
+    py = _python_or_skip("worker")
+    errors, loaded = _probe(py, [f"{PKG}.agent", f"{PKG}.agent.runner"], tmp_path)
     assert not errors, errors
-    assert {"mistralai.agents", f"{PKG}.agent"} <= loaded
+    assert {f"{PKG}.agent", f"{PKG}.agent.runner"} <= loaded

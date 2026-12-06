@@ -6,7 +6,7 @@ Five direct tools: ``list_repo_files``, ``read_repo_file``, ``read_base_file``,
 Safety rules shared by all of them:
 - Paths are repository-relative POSIX strings. Absolute paths, ``..`` parts, ``.git``
   and anything that resolves outside the checkout (symlinks included) are refused
-  with ``agents.ToolError``, which the model reads.
+  with ``ToolError``, which the model reads.
 - ``git`` runs with an argv list through ``core.proc.run_git`` (no shell, safe config).
 - Every result is capped at ``max_tool_output_chars``, and the meter may withhold it
   when the context budget would be passed (``hooks.CONTEXT_WITHHELD``).
@@ -24,8 +24,6 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import mistralai.agents as agents
-
 from morning_star_review.agent import hooks
 from morning_star_review.agent.jobio import add_coverage, read_coverage
 from morning_star_review.core.contract import AgentJob, ChangedFileRef
@@ -34,7 +32,11 @@ from morning_star_review.core.proc import run_git, run_git_bytes
 
 __all__ = [
     "ALL_TOOLS",
+    "TOOL_MAP",
+    "TOOL_SCHEMAS",
     "ToolContext",
+    "ToolError",
+    "call_tool",
     "configure",
     "list_repo_files",
     "read_base_file",
@@ -42,6 +44,15 @@ __all__ = [
     "search_repo",
     "show_file_diff",
 ]
+
+
+class ToolError(Exception):
+    """Safe error message returned to the model when a tool call is invalid or refused."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
 
 MAX_LINES_PER_READ = 400
 MAX_LISTED_FILES = 500
@@ -88,7 +99,7 @@ def configure(job: AgentJob, job_dir: Path, coverage_path: Path | None) -> ToolC
 
 def _ctx() -> ToolContext:
     if _CTX is None:
-        raise agents.ToolError("tools are not available in this run")
+        raise ToolError("tools are not available in this run")
     return _CTX
 
 
@@ -99,19 +110,19 @@ def _clean_rel(path: str) -> str:
     """A normalised repository-relative path, or ``ToolError``."""
     raw = (path or "").strip()
     if not raw:
-        raise agents.ToolError("path: a file path is required")
+        raise ToolError("path: a file path is required")
     if "\x00" in raw or "\n" in raw:
-        raise agents.ToolError("path: invalid characters")
+        raise ToolError("path: invalid characters")
     shown = raw[:200]
     if raw.startswith(("/", "\\")) or (len(raw) > 1 and raw[1] == ":"):
-        raise agents.ToolError(f"{shown}: use a path relative to the repository root")
+        raise ToolError(f"{shown}: use a path relative to the repository root")
     parts = [p for p in PurePosixPath(raw.replace("\\", "/")).parts if p not in ("", ".")]
     if not parts:
-        raise agents.ToolError(f"{shown}: not a file path")
+        raise ToolError(f"{shown}: not a file path")
     if ".." in parts:
-        raise agents.ToolError(f"{shown}: '..' is not allowed")
+        raise ToolError(f"{shown}: '..' is not allowed")
     if any(p.lower() == ".git" for p in parts):
-        raise agents.ToolError(f"{shown}: the .git directory is not readable")
+        raise ToolError(f"{shown}: the .git directory is not readable")
     return "/".join(parts)
 
 
@@ -121,10 +132,10 @@ def _confined(rel: str) -> Path:
     real = Path(os.path.realpath(ctx.repo_dir / rel))
     root = ctx.repo_dir
     if real != root and root not in real.parents:
-        raise agents.ToolError(f"{rel}: resolves outside the repository")
+        raise ToolError(f"{rel}: resolves outside the repository")
     inner = real.relative_to(root).parts
     if any(p.lower() == ".git" for p in inner):
-        raise agents.ToolError(f"{rel}: the .git directory is not readable")
+        raise ToolError(f"{rel}: the .git directory is not readable")
     return real
 
 
@@ -169,11 +180,11 @@ def _numbered(
         return f"{label} is empty (0 lines)."
     first = max(1, start)
     if first > total:
-        raise agents.ToolError(f"{path}: has only {total} lines")
+        raise ToolError(f"{path}: has only {total} lines")
     last = total if end is None else min(end, total)
     last = min(last, first + MAX_LINES_PER_READ - 1)
     if last < first:
-        raise agents.ToolError(f"{path}: end_line must not be before start_line")
+        raise ToolError(f"{path}: end_line must not be before start_line")
     budget = _ctx().max_output_chars - 200  # room for header and footer
     out: list[str] = []
     used = 0
@@ -205,13 +216,9 @@ def _cap(text: str, hint: str) -> str:
     return text[:cut] + "\n" + hint
 
 
-_READ_ONLY = agents.ToolAnnotations(read_only_hint=True, destructive_hint=False)
-
-
 # ------------------------------------------------------------------------ tools
 
 
-@agents.tool(model_access="direct", annotations=_READ_ONLY)
 def list_repo_files(pattern: str = "*") -> str:
     """List files of the repository at the pull request's head commit.
 
@@ -226,7 +233,7 @@ def list_repo_files(pattern: str = "*") -> str:
     try:
         res = run_git_bytes(ctx.repo_dir, ["ls-files", "-z"], timeout=GIT_TIMEOUT, check=True)
     except MsreviewGitError as exc:
-        raise agents.ToolError(f"listing files failed: {exc}") from None
+        raise ToolError(f"listing files failed: {exc}") from None
     paths = [p for p in res.stdout.decode("utf-8", "replace").split("\x00") if p]
     pat = (pattern or "*").strip() or "*"
     if any(c in _GLOB_CHARS for c in pat):
@@ -242,7 +249,6 @@ def list_repo_files(pattern: str = "*") -> str:
     return _finish(_cap(body, "[list cut; use a narrower pattern]"))
 
 
-@agents.tool(model_access="direct", annotations=_READ_ONLY)
 def read_repo_file(path: str, start_line: int = 1, end_line: int | None = None) -> str:
     """Read a file as it is after the change (the pull request's head commit).
 
@@ -257,18 +263,18 @@ def read_repo_file(path: str, start_line: int = 1, end_line: int | None = None) 
     rel = _clean_rel(path)
     real = _confined(rel)
     if not real.exists():
-        raise agents.ToolError(f"{rel}: no such file at the head commit")
+        raise ToolError(f"{rel}: no such file at the head commit")
     if not real.is_file():
-        raise agents.ToolError(f"{rel}: not a regular file (use list_repo_files for directories)")
+        raise ToolError(f"{rel}: not a regular file (use list_repo_files for directories)")
     try:
         with real.open("rb") as fh:
             data = fh.read(MAX_FILE_BYTES + 1)
     except OSError:
-        raise agents.ToolError(f"{rel}: cannot be read") from None
+        raise ToolError(f"{rel}: cannot be read") from None
     if len(data) > MAX_FILE_BYTES:
-        raise agents.ToolError(f"{rel}: file is too large to read")
+        raise ToolError(f"{rel}: file is too large to read")
     if _is_binary(data):
-        raise agents.ToolError(f"{rel}: binary file")
+        raise ToolError(f"{rel}: binary file")
     lines = _split_lines(data.decode("utf-8", "replace"))
     text = _numbered(rel, lines, start_line, end_line, "read_repo_file")
     return _finish(text, coverage=rel)
@@ -287,7 +293,6 @@ def _git_blob(sha: str, rel: str) -> bytes | None:
     return res.stdout
 
 
-@agents.tool(model_access="direct", annotations=_READ_ONLY)
 def read_base_file(path: str, start_line: int = 1, end_line: int | None = None) -> str:
     """Read a file as it was before the change (the version the diff is compared against).
 
@@ -308,17 +313,16 @@ def read_base_file(path: str, start_line: int = 1, end_line: int | None = None) 
             data = _git_blob(ctx.merge_base_sha, ref.previous_path)
             shown = f"{ref.previous_path} (old path of {rel})"
     except MsreviewGitError as exc:
-        raise agents.ToolError(f"{rel}: {exc}") from None
+        raise ToolError(f"{rel}: {exc}") from None
     if data is None:
-        raise agents.ToolError(f"{rel}: not present before this change")
+        raise ToolError(f"{rel}: not present before this change")
     if _is_binary(data):
-        raise agents.ToolError(f"{rel}: binary file")
+        raise ToolError(f"{rel}: binary file")
     lines = _split_lines(data.decode("utf-8", "replace"))
     text = _numbered(rel, lines, start_line, end_line, "read_base_file", label=shown)
     return _finish(text)
 
 
-@agents.tool(model_access="direct", annotations=_READ_ONLY)
 def search_repo(text: str, path_glob: str = "", regex: bool = False) -> str:
     """Search the files at the head commit for a text (like `git grep`).
 
@@ -332,27 +336,27 @@ def search_repo(text: str, path_glob: str = "", regex: bool = False) -> str:
     """
     ctx = _ctx()
     if not text or len(text) > MAX_SEARCH_TEXT:
-        raise agents.ToolError(f"text: give 1 to {MAX_SEARCH_TEXT} characters")
+        raise ToolError(f"text: give 1 to {MAX_SEARCH_TEXT} characters")
     if "\x00" in text or "\n" in text:
-        raise agents.ToolError("text: must be a single line")
+        raise ToolError("text: must be a single line")
     args = ["grep", "-n", "-I", "--no-color", "--null", "-E" if regex else "-F", "-e", text]
     glob = (path_glob or "").strip()
     if glob:
         if glob.startswith(":"):
-            raise agents.ToolError(f"{glob[:100]}: pathspec magic is not allowed")
+            raise ToolError(f"{glob[:100]}: pathspec magic is not allowed")
         if glob.startswith(("/", "\\")) or ".." in PurePosixPath(glob).parts:
-            raise agents.ToolError(f"{glob[:100]}: use a pattern relative to the repository root")
+            raise ToolError(f"{glob[:100]}: use a pattern relative to the repository root")
         args += ["--", glob]
     try:
         res = run_git_bytes(ctx.repo_dir, args, timeout=GIT_TIMEOUT)
     except MsreviewGitError as exc:
-        raise agents.ToolError(f"search failed: {exc}") from None
+        raise ToolError(f"search failed: {exc}") from None
     if res.returncode == 1:
         return _finish(f"No matches for {text!r}" + (f" in {glob!r}." if glob else "."))
     if res.returncode != 0:
         detail = res.stderr.decode("utf-8", "replace").strip().splitlines()
         reason = detail[0][:200] if detail else f"exit code {res.returncode}"
-        raise agents.ToolError(f"search failed: {reason}")
+        raise ToolError(f"search failed: {reason}")
     hits: list[str] = []
     total = 0
     for raw in res.stdout.decode("utf-8", "replace").split("\n"):
@@ -406,7 +410,6 @@ def _parts(text: str, size: int) -> list[str]:
     return chunks or [""]
 
 
-@agents.tool(model_access="direct", annotations=_READ_ONLY)
 def show_file_diff(path: str, part: int = 1) -> str:
     """Show the changed lines (hunks) of one file of this pull request.
 
@@ -423,21 +426,21 @@ def show_file_diff(path: str, part: int = 1) -> str:
     ref = _changed_ref(rel)
     if ref is None:
         listed = ", ".join(sorted(ctx.changed)[:20])
-        raise agents.ToolError(f"{rel}: not changed in this pull request (changed: {listed})")
+        raise ToolError(f"{rel}: not changed in this pull request (changed: {listed})")
     if not ref.diff_file:
-        raise agents.ToolError(f"{rel}: no text diff is available (binary or too large)")
+        raise ToolError(f"{rel}: no text diff is available (binary or too large)")
     diff_path = Path(os.path.realpath(ctx.job_dir / ref.diff_file))
     job_root = Path(os.path.realpath(ctx.job_dir))
     if job_root not in diff_path.parents:
-        raise agents.ToolError(f"{rel}: no text diff is available")
+        raise ToolError(f"{rel}: no text diff is available")
     try:
         text = diff_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        raise agents.ToolError(f"{rel}: no text diff is available") from None
+        raise ToolError(f"{rel}: no text diff is available") from None
     size = max(1000, ctx.max_output_chars - 300)
     chunks = _parts(text.rstrip("\n"), size)
     if part < 1 or part > len(chunks):
-        raise agents.ToolError(f"{rel}: part must be between 1 and {len(chunks)}")
+        raise ToolError(f"{rel}: part must be between 1 and {len(chunks)}")
     header = f"{ref.path} ({ref.status}) diff part {part} of {len(chunks)}"
     body = f"{header}\n{chunks[part - 1]}"
     if part < len(chunks):
@@ -452,3 +455,199 @@ ALL_TOOLS: tuple[Any, ...] = (
     search_repo,
     show_file_diff,
 )
+
+TOOL_MAP: dict[str, Any] = {fn.__name__: fn for fn in ALL_TOOLS}
+
+TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
+    {
+        "type": "function",
+        "function": {
+            "name": "list_repo_files",
+            "description": (
+                "List files of the repository at the pull request's head commit. "
+                "Returns at most 500 paths and the total number of matches."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": (
+                            "Glob matched against the repository-relative path (`*` matches `/`, "
+                            "e.g. `*.py`, `src/*`), or a plain directory name. Default `*`."
+                        ),
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_repo_file",
+            "description": (
+                "Read a file at the pull request's head commit. Every line is prefixed "
+                "with its 1-based line number. At most 400 lines per call."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Repository-relative path, e.g. `src/app/models.py`.",
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "First line to show (1-based). Default 1.",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": (
+                            "Last line to show. Default: up to 400 lines from start_line."
+                        ),
+                    },
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_base_file",
+            "description": (
+                "Read a file as it was before the change (at the merge base). "
+                "Use to compare old and new behaviour. Fails for newly added files."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Repository-relative path (new or old path for renames).",
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "First line to show (1-based). Default 1.",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": (
+                            "Last line to show. Default: up to 400 lines from start_line."
+                        ),
+                    },
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_repo",
+            "description": (
+                "Search files at the head commit for text (like `git grep`). "
+                "Returns up to 200 hits as `path:line: text`."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "Text to search for (1 to 200 characters, single line).",
+                    },
+                    "path_glob": {
+                        "type": "string",
+                        "description": (
+                            "Optional pathspec limiting the search, e.g. `*.py` or `src/`."
+                        ),
+                    },
+                    "regex": {
+                        "type": "boolean",
+                        "description": (
+                            "Treat `text` as an extended regular expression. Default false."
+                        ),
+                    },
+                },
+                "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "show_file_diff",
+            "description": (
+                "Show the changed hunks of one file in this pull request. "
+                "Lines marked `+` were added, `-` were removed."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Repository-relative path of a changed file.",
+                    },
+                    "part": {
+                        "type": "integer",
+                        "description": "1-based part number for large diffs. Default 1.",
+                    },
+                },
+                "required": ["path"],
+            },
+        },
+    },
+)
+
+
+def _as_int(value: Any, name: str, *, allow_none: bool = False) -> Any:
+    if value is None and allow_none:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(f"{name}: expected an integer")
+    return value
+
+
+def _as_str(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise ToolError(f"{name}: expected a string")
+    return value
+
+
+def _as_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ToolError(f"{name}: expected a boolean")
+    return value
+
+
+def call_tool(name: str, arguments: dict[str, Any]) -> str:
+    """Dispatch one tool call by name with argument validation."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if name == "list_repo_files":
+        pat = _as_str(args["pattern"], "pattern") if "pattern" in args else "*"
+        return list_repo_files(pattern=pat)
+    if name == "read_repo_file":
+        if "path" not in args:
+            raise ToolError("path: required argument")
+        start = _as_int(args["start_line"], "start_line") if "start_line" in args else 1
+        end = _as_int(args["end_line"], "end_line", allow_none=True) if "end_line" in args else None
+        return read_repo_file(path=_as_str(args["path"], "path"), start_line=start, end_line=end)
+    if name == "read_base_file":
+        if "path" not in args:
+            raise ToolError("path: required argument")
+        start = _as_int(args["start_line"], "start_line") if "start_line" in args else 1
+        end = _as_int(args["end_line"], "end_line", allow_none=True) if "end_line" in args else None
+        return read_base_file(path=_as_str(args["path"], "path"), start_line=start, end_line=end)
+    if name == "search_repo":
+        if "text" not in args:
+            raise ToolError("text: required argument")
+        glob = _as_str(args["path_glob"], "path_glob") if "path_glob" in args else ""
+        regex = _as_bool(args["regex"], "regex") if "regex" in args else False
+        return search_repo(text=_as_str(args["text"], "text"), path_glob=glob, regex=regex)
+    if name == "show_file_diff":
+        if "path" not in args:
+            raise ToolError("path: required argument")
+        part = _as_int(args["part"], "part") if "part" in args else 1
+        return show_file_diff(path=_as_str(args["path"], "path"), part=part)
+    raise ToolError(f"{name}: unknown tool")

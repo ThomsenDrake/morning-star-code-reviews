@@ -27,22 +27,14 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
-      - run: uv sync --extra agent
+      - run: uv sync
       - run: uv run --no-sync ruff check src tests scripts
       - run: uv run --no-sync ruff format --check src tests scripts
       - run: uv run --no-sync mypy
-      - name: agent-requirements.txt matches uv.lock
-        run: |
-          scripts/export_agent_requirements.sh
-          git diff --exit-code -- src/morning_star_review/_data/agent-requirements.txt
 
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        venv: [worker, agent]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,21 +42,10 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
-      - name: Install (${{ matrix.venv }} environment)
-        env:
-          VENV: ${{ matrix.venv }}
-        run: |
-          if [ "$VENV" = agent ]; then uv sync --extra agent; else uv sync; fi
-          # The boundary tests probe each environment's interpreter. Here .venv is the
-          # matrix environment, so point that kind at it and let the other kind skip.
-          other=$([ "$VENV" = agent ] && echo WORKER || echo AGENT)
-          kind=$(echo "$VENV" | tr '[:lower:]' '[:upper:]')
-          echo "MSREVIEW_TEST_${kind}_PYTHON=$GITHUB_WORKSPACE/.venv/bin/python" >> "$GITHUB_ENV"
-          echo "MSREVIEW_TEST_${other}_PYTHON=$RUNNER_TEMP/no-${other,,}-venv/bin/python" >> "$GITHUB_ENV"
+      - run: uv sync
       - run: uv run --no-sync pytest -q
 
   action-dry-run:
-    # Installs both environments exactly as action.yml does and runs each entry point.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -74,21 +55,18 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
-      - name: Install both environments from uv.lock
+      - name: Install single Apache-2.0 environment from uv.lock
         run: |
           set -euo pipefail
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-worker" \
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv" \
             uv sync --project "$GITHUB_WORKSPACE" --no-dev --no-editable
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/msreview/venv-agent" \
-            uv sync --project "$GITHUB_WORKSPACE" --no-dev --no-editable --extra agent
-      - name: Run msreview --version in each environment
+      - name: Verify entry points and pure Apache-2.0 runtime
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/msreview/venv-worker/bin/msreview" --version
-          "$RUNNER_TEMP/msreview/venv-agent/bin/msreview" --version
-          "$RUNNER_TEMP/msreview/venv-agent/bin/python" -c "import morning_star_review.agent"
-          if "$RUNNER_TEMP/msreview/venv-worker/bin/python" -c "import mistralai.agents" 2>/dev/null; then
-            echo "the worker environment must not contain the Agents SDK" >&2
+          "$RUNNER_TEMP/msreview/venv/bin/msreview" --version
+          "$RUNNER_TEMP/msreview/venv/bin/python" -c "import morning_star_review.agent"
+          if "$RUNNER_TEMP/msreview/venv/bin/python" -c "import mistralai.agents" 2>/dev/null; then
+            echo "mistralai-agents must not be installed" >&2
             exit 1
           fi
 

@@ -54,11 +54,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from mistralai import agents
-from mistralai.agents.pattern.hook import StructuredOutputHook
 from pydantic import BaseModel, ValidationError
 
-from morning_star_review.agent import hooks, jobio, prompts, ratelimit, tools
+from morning_star_review.agent import hooks, jobio, prompts, ratelimit, runtime, tools
 from morning_star_review.core.contract import (
     AgentJob,
     AgentRunResult,
@@ -123,128 +121,70 @@ _EARLY_STOPS = frozenset({"skipped", "iteration_limit", "rejected", "output_limi
 Phase = Literal["explore", "verify", "format"]
 
 
-def _effort(job: AgentJob) -> Any:
+def _effort(job: AgentJob) -> str | None:
     return None if job.effort == "default" else job.effort
 
 
-def _hook_list(extra: Sequence[agents.Hook] = ()) -> list[agents.Hook]:
-    return [hooks.BudgetHook(), *extra]
+def _make_session(spec: runtime.AgentSpec, model: Any | None) -> runtime.ChatSession:
+    if model is not None:
+        return runtime.ChatSession(spec=spec, backend=model, _owns_backend=False)
+    backend = runtime.MistralChatBackend(sdk_retry=spec.sdk_retry)
+    return runtime.ChatSession(spec=spec, backend=backend, _owns_backend=True)
 
 
-_SDK_AGENT_WARNED = False
-
-
-def _agent(job: AgentJob, sdk_retry: bool, **kwargs: Any) -> agents.Agent:
-    """``agents.Agent(model=job.model, **kwargs)``, with our SDK retry policy if possible.
-
-    With ``sdk_retry`` the agent gets ``completion=ratelimit.sdk_completion(...)``
-    (same requests, the SDK's Retry-After wait capped). When the config or the agent
-    cannot be built with it, the agent uses the SDK defaults (logged once).
-    """
-    global _SDK_AGENT_WARNED
-    config = ratelimit.sdk_completion(job.model) if sdk_retry else None
-    if config is not None:
-        try:
-            return agents.Agent(model=job.model, completion=config, **kwargs)
-        except Exception:  # an SDK change: the defaults still work
-            if not _SDK_AGENT_WARNED:
-                _SDK_AGENT_WARNED = True
-                hooks.log("sdk retry config unavailable; using SDK defaults")
-    return agents.Agent(model=job.model, **kwargs)
-
-
-def build_explorer(job: AgentJob, *, sdk_retry: bool = True) -> agents.Agent:
-    return _agent(
-        job,
-        sdk_retry,
+def build_explorer(
+    job: AgentJob, *, sdk_retry: bool = True, prompt_cache_key: str | None = None
+) -> runtime.AgentSpec:
+    return runtime.AgentSpec(
         name=EXPLORER_NAME,
+        model=job.model,
         instructions=prompts.explorer_instructions(job.variant, job.budgets.max_tool_calls),
-        tools=list(tools.ALL_TOOLS),
-        builtins=agents.Builtins.none(),
-        hooks=_hook_list(),
-        max_iterations=job.budgets.max_llm_calls + 4,  # backstop; the hook stops first
+        tool_schemas=tools.TOOL_SCHEMAS,
         reasoning_effort=_effort(job),
-        first_output_timeout_seconds=FIRST_OUTPUT_TIMEOUT,
-        tool_errors="hide",
-        auto_compact_threshold=job.budgets.auto_compact_threshold,
-    )
-
-
-def build_verifier(job: AgentJob, *, sdk_retry: bool = True) -> agents.Agent:
-    return _agent(
-        job,
-        sdk_retry,
-        name=VERIFIER_NAME,
-        instructions=prompts.verifier_instructions(job.budgets.max_tool_calls),
-        tools=list(tools.ALL_TOOLS),
-        builtins=agents.Builtins.none(),
-        hooks=_hook_list(),
         max_iterations=job.budgets.max_llm_calls + 4,
-        reasoning_effort=_effort(job),
         first_output_timeout_seconds=FIRST_OUTPUT_TIMEOUT,
-        tool_errors="hide",
         auto_compact_threshold=job.budgets.auto_compact_threshold,
+        prompt_cache_key=prompt_cache_key,
+        sdk_retry=sdk_retry,
     )
 
 
-def _unwrapped_json(text: str, target: type[BaseModel]) -> str | None:
-    """Bare JSON for an answer that fails validation only because of its wrapping."""
-    try:
-        target.model_validate_json(text)
-        return None  # already valid: nothing to fix
-    except ValidationError:
-        pass
-    draft = salvage_json(text, target)
-    return draft.model_dump_json() if draft is not None else None
-
-
-class _ReviewHook(StructuredOutputHook[FormatterDraft]):
-    """Strict output check with one correction; unwraps fenced or prose-wrapped JSON first."""
-
-    async def post_llm_call(self, ctx: Any, invocation: Any) -> Any:
-        fixed = None if invocation.tool_calls else _unwrapped_json(invocation.text, FormatterDraft)
-        if fixed is not None:
-            return _replace_with(fixed)
-        return await super().post_llm_call(ctx, invocation)
-
-
-class _VerifyHook(StructuredOutputHook[VerifyDraft]):
-    """The same for verifier notes."""
-
-    async def post_llm_call(self, ctx: Any, invocation: Any) -> Any:
-        fixed = None if invocation.tool_calls else _unwrapped_json(invocation.text, VerifyDraft)
-        if fixed is not None:
-            return _replace_with(fixed)
-        return await super().post_llm_call(ctx, invocation)
-
-
-def _replace_with(text: str) -> Any:
-    return agents.hook.PostLlmCallHookAccept(
-        acceptance=agents.hook.ReplaceAssistantContent(content=[agents.TextContentBlock(text=text)])
+def build_verifier(
+    job: AgentJob, *, sdk_retry: bool = True, prompt_cache_key: str | None = None
+) -> runtime.AgentSpec:
+    return runtime.AgentSpec(
+        name=VERIFIER_NAME,
+        model=job.model,
+        instructions=prompts.verifier_instructions(job.budgets.max_tool_calls),
+        tool_schemas=tools.TOOL_SCHEMAS,
+        reasoning_effort=_effort(job),
+        max_iterations=job.budgets.max_llm_calls + 4,
+        first_output_timeout_seconds=FIRST_OUTPUT_TIMEOUT,
+        auto_compact_threshold=job.budgets.auto_compact_threshold,
+        prompt_cache_key=prompt_cache_key,
+        sdk_retry=sdk_retry,
     )
 
 
-def build_formatter(job: AgentJob, *, sdk_retry: bool = True) -> agents.Agent:
+def build_formatter(
+    job: AgentJob, *, sdk_retry: bool = True, prompt_cache_key: str | None = None
+) -> runtime.AgentSpec:
     target: type[BaseModel] = FormatterDraft if job.format_target == "review" else VerifyDraft
-    structured: agents.Hook = (
-        _ReviewHook(max_retries=1, on_limit="reject", schema_in_prompt=False)
-        if job.format_target == "review"
-        else _VerifyHook(max_retries=1, on_limit="reject", schema_in_prompt=False)
-    )
-    return _agent(
-        job,
-        sdk_retry,
+    return runtime.AgentSpec(
         name=FORMATTER_NAME,
+        model=job.model,
         instructions=(
             prompts.FORMATTER_REVIEW if job.format_target == "review" else prompts.FORMATTER_VERIFY
         ),
-        builtins=agents.Builtins.none(),
-        output_type=target,
-        hooks=_hook_list([structured]),
-        max_iterations=FORMATTER_MAX_ITERATIONS,
+        tool_schemas=(),
         reasoning_effort=_effort(job),
+        max_iterations=FORMATTER_MAX_ITERATIONS,
         first_output_timeout_seconds=FORMATTER_FIRST_OUTPUT_TIMEOUT,
         auto_compact_threshold=job.budgets.auto_compact_threshold,
+        output_type=target,
+        salvage_fn=salvage_json,
+        prompt_cache_key=prompt_cache_key,
+        sdk_retry=sdk_retry,
     )
 
 
@@ -255,7 +195,7 @@ def build_formatter(job: AgentJob, *, sdk_retry: bool = True) -> agents.Agent:
 class _Turn:
     """What one ``session.run`` produced, reduced to what the runner needs."""
 
-    kind: str  # Completed | Failed | Interrupted | Running | Blocked | UnknownOutcome
+    kind: str  # Completed | Failed | Interrupted
     stop_reason: str | None
     text: str  # "" for early stops whose text is not model output
     error: str | None = None
@@ -265,66 +205,40 @@ class _Turn:
     retry_after: float | None = None  # the provider's Retry-After of a Failed turn
 
 
-def _reduce(state: Any) -> _Turn:
-    kind = type(state).__name__
-    if isinstance(state, agents.Completed):
+def _reduce(state: runtime.TurnState) -> _Turn:
+    if isinstance(state, runtime.TurnCompleted):
         stop = state.stop_reason
-        # After a skip or reject the text is our hook's reason, not model notes.
         text = "" if stop in ("skipped", "rejected") else state.text or ""
-        return _Turn(kind=kind, stop_reason=stop, text=text)
-    if isinstance(state, agents.Failed):
-        err = state.error
-        code = f"{err.code}: " if err.code else ""
+        return _Turn(kind="Completed", stop_reason=stop, text=text)
+    if isinstance(state, runtime.TurnFailed):
+        code = f"{state.code}: " if state.code else ""
         return _Turn(
-            kind=kind,
+            kind="Failed",
             stop_reason="failed",
             text="",
-            error=f"{code}{err.message}",
-            retryable=bool(err.retryable),
-            code=err.code,
-            retry_after=ratelimit.retry_after_of(getattr(err, "details", None)),
+            error=f"{code}{state.message}",
+            retryable=state.retryable,
+            code=state.code,
+            retry_after=state.retry_after,
         )
-    if isinstance(state, agents.Interrupted):
-        return _Turn(kind=kind, stop_reason=state.cause, text="")
-    return _Turn(kind=kind, stop_reason=kind.lower(), text="")
+    return _Turn(kind="Interrupted", stop_reason=state.cause, text="")
 
 
 End = Callable[[], float]  # an absolute epoch, read again on every poll
 
 
-def _poll_timeout(m: hooks.Meter, end: End) -> float:
-    return min(POLL_SECONDS, max(1.0, end() - m.clock()))
-
-
-async def _settled(session: Any, content: str, m: hooks.Meter, end: End) -> tuple[Any, bool]:
-    """Run one turn and return its record; interrupt it when it outlives ``end()``.
-
-    The turn is polled every ``POLL_SECONDS`` at most, and ``end`` is read again each
-    time, so a pause of the meter (a rate-limit wait inside the turn) moves it.
-    ``session.run`` and ``turn.result`` return ``Running`` at their timeout and leave
-    the turn running; at the end the turn is interrupted to stop its model calls. The
-    flag says it timed out.
-    """
-    state = await session.run(content, timeout=_poll_timeout(m, end))
-    quick_blocks = 0
-    while isinstance(state, agents.Running | agents.Blocked) and m.clock() < end():
-        blocked = isinstance(state, agents.Blocked)
-        started = time.monotonic()
-        state = await session.turn(state.turn_id).result(
-            timeout=_poll_timeout(m, end), after=state if blocked else None
-        )
-        # Our agents open no callbacks; a turn that blocks again at once would spin.
-        if blocked and isinstance(state, agents.Blocked) and time.monotonic() - started < 1.0:
-            quick_blocks += 1
-            if quick_blocks >= 2:
-                break
-        else:
-            quick_blocks = 0
-    if isinstance(state, agents.Running | agents.Blocked):
-        turn = session.turn(state.turn_id)
-        await turn.interrupt()
-        return await turn.result(timeout=SETTLE_SECONDS), True
-    return state, False
+async def _settled(
+    session: runtime.ChatSession,
+    content: str,
+    m: hooks.Meter,
+    end: End,
+    *,
+    is_retry: bool = False,
+) -> tuple[runtime.TurnState, bool]:
+    """Run one turn until it finishes or ``end()`` elapses."""
+    state = await session.run(content, m=m, end=end, is_retry=is_retry)
+    timed_out = isinstance(state, runtime.TurnInterrupted)
+    return state, timed_out
 
 
 # ------------------------------------------------------------------------ retries
@@ -498,7 +412,7 @@ async def _settled_retrying(
         if gave_up is not None:
             return state, timed_out, retries, gave_up
         retries += 1
-        state, timed_out = await _settled(session, RETRY_MESSAGE, m, end)
+        state, timed_out = await _settled(session, RETRY_MESSAGE, m, end, is_retry=True)
     return state, timed_out, retries, None
 
 
@@ -669,34 +583,36 @@ def _stop_reason_extras(turn: _Turn) -> list[str]:
 
 
 async def _explore_turns(
-    agent: agents.Agent, job: AgentJob, prompt: str, m: hooks.Meter
+    spec: runtime.AgentSpec,
+    job: AgentJob,
+    prompt: str,
+    m: hooks.Meter,
+    model: Any | None,
 ) -> _Outcome:
-    async with agents.local_runtime():
-        session = await agent.start_session()
-        try:
-            first = await _run_turn_retrying(session, prompt, m, m.call_end)
-            out = _Outcome(
-                final=first, notes=first.text, extra_exhausted=_stop_reason_extras(first)
-            )
-            if _needs_explore_rescue(first) and m.can_afford_rescue():
-                m.start_rescue()
-                early = first.kind != "Completed" or first.stop_reason in _EARLY_STOPS
-                if first.stop_reason == "output_limit":
-                    message = prompts.RESCUE_EXPLORE_SHORT
-                elif early:
-                    message = prompts.RESCUE_EXPLORE
-                else:  # the turn ended normally but without notes in the grammar
-                    message = prompts.RESCUE_EXPLORE_FORMAT
-                out.rescue_attempted = early
-                second = await _run_turn_retrying(session, message, m, lambda: _rescue_end(m))
-                out.extra_exhausted += _stop_reason_extras(second)
-                if second.text.strip():
-                    out.notes = second.text
-                out.final = second
-                out.rescued = True
-            return out
-        finally:
-            await session.cancel()
+    del job
+    session = _make_session(spec, model)
+    try:
+        first = await _run_turn_retrying(session, prompt, m, m.call_end)
+        out = _Outcome(final=first, notes=first.text, extra_exhausted=_stop_reason_extras(first))
+        if _needs_explore_rescue(first) and m.can_afford_rescue():
+            m.start_rescue()
+            early = first.kind != "Completed" or first.stop_reason in _EARLY_STOPS
+            if first.stop_reason == "output_limit":
+                message = prompts.RESCUE_EXPLORE_SHORT
+            elif early:
+                message = prompts.RESCUE_EXPLORE
+            else:
+                message = prompts.RESCUE_EXPLORE_FORMAT
+            out.rescue_attempted = early
+            second = await _run_turn_retrying(session, message, m, lambda: _rescue_end(m))
+            out.extra_exhausted += _stop_reason_extras(second)
+            if second.text.strip():
+                out.notes = second.text
+            out.final = second
+            out.rescued = True
+        return out
+    finally:
+        await session.aclose()
 
 
 async def _explore(
@@ -704,12 +620,11 @@ async def _explore(
 ) -> AgentRunResult:
     ctx = tools.configure(job, files.job_dir, files.coverage)
     m = hooks.meter()
-    agent = build_explorer(job, sdk_retry=model is None)
-    m.reset_context(len(prompt) + len(agent.instructions or ""))
-    if model is not None:
-        agent = agent.override(model=model)
+    cache_key = runtime.make_prompt_cache_key("explore", job.model, job.merge_base_sha)
+    spec = build_explorer(job, sdk_retry=model is None, prompt_cache_key=cache_key)
+    m.reset_context(len(prompt) + len(spec.instructions or ""))
     calls_before = m.calls_attempted()
-    out = await _explore_turns(agent, job, prompt, m)
+    out = await _explore_turns(spec, job, prompt, m, model)
     ran = m.calls_attempted() > calls_before
     notes = out.notes
     if not notes.strip():
@@ -778,34 +693,35 @@ def _join(*texts: str) -> str:
 
 
 async def _verify_turns(
-    agent: agents.Agent, prompt: str, ids: list[str], m: hooks.Meter
+    spec: runtime.AgentSpec,
+    prompt: str,
+    ids: list[str],
+    m: hooks.Meter,
+    model: Any | None,
 ) -> _Outcome:
-    async with agents.local_runtime():
-        session = await agent.start_session()
-        try:
-            first = await _run_turn_retrying(session, prompt, m, m.call_end)
-            out = _Outcome(
-                final=first, notes=first.text, extra_exhausted=_stop_reason_extras(first)
-            )
-            if first.kind == "Failed":
-                return out
-            missing = parse_verdicts(first.text, ids or None).missing(ids) if ids else []
-            early = first.kind != "Completed" or first.stop_reason in _EARLY_STOPS
-            if (early or missing or not first.text.strip()) and m.can_afford_rescue():
-                m.start_rescue()
-                if early or not first.text.strip():
-                    message = prompts.rescue_verify(missing or ids)
-                else:
-                    message = prompts.verify_missing_message(missing)
-                out.rescue_attempted = early
-                second = await _run_turn_retrying(session, message, m, lambda: _rescue_end(m))
-                out.extra_exhausted += _stop_reason_extras(second)
-                out.notes = _join(out.notes, second.text)
-                out.final = second
-                out.rescued = True
+    session = _make_session(spec, model)
+    try:
+        first = await _run_turn_retrying(session, prompt, m, m.call_end)
+        out = _Outcome(final=first, notes=first.text, extra_exhausted=_stop_reason_extras(first))
+        if first.kind == "Failed":
             return out
-        finally:
-            await session.cancel()
+        missing = parse_verdicts(first.text, ids or None).missing(ids) if ids else []
+        early = first.kind != "Completed" or first.stop_reason in _EARLY_STOPS
+        if (early or missing or not first.text.strip()) and m.can_afford_rescue():
+            m.start_rescue()
+            if early or not first.text.strip():
+                message = prompts.rescue_verify(missing or ids)
+            else:
+                message = prompts.verify_missing_message(missing)
+            out.rescue_attempted = early
+            second = await _run_turn_retrying(session, message, m, lambda: _rescue_end(m))
+            out.extra_exhausted += _stop_reason_extras(second)
+            out.notes = _join(out.notes, second.text)
+            out.final = second
+            out.rescued = True
+        return out
+    finally:
+        await session.aclose()
 
 
 async def _verify(
@@ -823,12 +739,11 @@ async def _verify(
             complete=True,
             usage=_usage(m),
         )
-    agent = build_verifier(job, sdk_retry=model is None)
-    m.reset_context(len(prompt) + len(agent.instructions or ""))
-    if model is not None:
-        agent = agent.override(model=model)
+    cache_key = runtime.make_prompt_cache_key("verify", job.model, job.merge_base_sha)
+    spec = build_verifier(job, sdk_retry=model is None, prompt_cache_key=cache_key)
+    m.reset_context(len(prompt) + len(spec.instructions or ""))
     calls_before = m.calls_attempted()
-    out = await _verify_turns(agent, prompt, ids, m)
+    out = await _verify_turns(spec, prompt, ids, m, model)
     ran = m.calls_attempted() > calls_before
     exhausted = _exhausted(m, out)
     complete = verify_complete(
@@ -896,17 +811,19 @@ def salvage_json(raw: Any, target: type[BaseModel]) -> BaseModel | None:
     return None
 
 
-def _draft_of(state: Any, target: type[BaseModel]) -> tuple[BaseModel | None, str | None]:
+def _draft_of(
+    state: runtime.TurnState, target: type[BaseModel]
+) -> tuple[BaseModel | None, str | None]:
     """The validated draft of a formatter turn (or ``None``) and why it is missing."""
-    if not isinstance(state, agents.Completed):
+    if not isinstance(state, runtime.TurnCompleted):
         return None, None
     output = state.output
     if isinstance(output, target):
         return output, None
-    if isinstance(output, agents.InvalidOutput):
+    if isinstance(output, runtime.InvalidOutput):
         draft = salvage_json(output.raw, target)
         return draft, None if draft is not None else f"invalid output: {output.error}"
-    if isinstance(output, str):  # defensive: an untyped answer
+    if isinstance(output, str):
         return salvage_json(output, target), None
     return None, None
 
@@ -917,7 +834,7 @@ def _finding_count(draft: BaseModel | None) -> int:
 
 @dataclass
 class _FormatOutcome:
-    state: Any
+    state: runtime.TurnState
     draft: BaseModel | None
     error: str | None
     retried: bool = False
@@ -939,12 +856,13 @@ def _formatter_end(m: hooks.Meter, timeout: float) -> End:
 
 
 async def _format_turns(
-    agent: agents.Agent,
+    spec: runtime.AgentSpec,
     message: str,
     target: type[BaseModel],
     expected_findings: int,
     timeout: float,
     m: hooks.Meter,
+    model: Any | None,
 ) -> _FormatOutcome:
     """One formatter turn, plus one retry when it dropped FINDING blocks (lesson 4).
 
@@ -952,29 +870,28 @@ async def _format_turns(
     formatter's window (``_formatter_end``: rate-limit waits extend it).
     """
     end = _formatter_end(m, timeout)
-    async with agents.local_runtime():
-        session = await agent.start_session()
-        try:
-            state, _, _, gave_up = await _settled_retrying(session, message, m, end, end)
-            draft, error = _draft_of(state, target)
-            out = _FormatOutcome(
-                state=state,
-                draft=draft,
-                error=error or (gave_up.error if gave_up is not None else None),
-                run_limit=gave_up is not None and gave_up.run_limit,
-            )
-            got = _finding_count(draft)
-            remaining = end() - m.clock()
-            if draft is not None and got < expected_findings and remaining >= 20.0:
-                out.retried = True
-                retry = prompts.formatter_dropped(expected_findings, got)
-                state2, _ = await _settled(session, retry, m, end)
-                draft2, _error2 = _draft_of(state2, target)
-                if draft2 is not None and _finding_count(draft2) > got:
-                    out.state, out.draft = state2, draft2
-            return out
-        finally:
-            await session.cancel()
+    session = _make_session(spec, model)
+    try:
+        state, _, _, gave_up = await _settled_retrying(session, message, m, end, end)
+        draft, error = _draft_of(state, target)
+        out = _FormatOutcome(
+            state=state,
+            draft=draft,
+            error=error or (gave_up.error if gave_up is not None else None),
+            run_limit=gave_up is not None and gave_up.run_limit,
+        )
+        got = _finding_count(draft)
+        remaining = end() - m.clock()
+        if draft is not None and got < expected_findings and remaining >= 20.0:
+            out.retried = True
+            retry = prompts.formatter_dropped(expected_findings, got)
+            state2, _ = await _settled(session, retry, m, end)
+            draft2, _error2 = _draft_of(state2, target)
+            if draft2 is not None and _finding_count(draft2) > got:
+                out.state, out.draft = state2, draft2
+        return out
+    finally:
+        await session.aclose()
 
 
 async def _format(
@@ -989,25 +906,23 @@ async def _format(
     else:
         expected = parse_notes(notes).marker_count
     target: type[BaseModel] = FormatterDraft if job.format_target == "review" else VerifyDraft
-    agent = build_formatter(job, sdk_retry=model is None)
+    spec = build_formatter(job, sdk_retry=model is None)
     message = prompts.formatter_message(notes, ids)
-    m.reset_context(len(message) + len(agent.instructions or ""))
-    if model is not None:
-        agent = agent.override(model=model)
+    m.reset_context(len(message) + len(spec.instructions or ""))
     calls_before = m.calls_attempted()
     timeout = min(FORMATTER_TIMEOUT, max(30.0, float(m.budgets.explore_seconds)))
-    out = await _format_turns(agent, message, target, expected, timeout, m)
+    out = await _format_turns(spec, message, target, expected, timeout, m, model)
     state, draft, error = out.state, out.draft, out.error
     ran = m.calls_attempted() > calls_before
     result_state: Literal["Completed", "Failed", "InvalidOutput", "Error", "NotRun"]
     stop_reason: str | None = None
-    if isinstance(state, agents.Completed):
+    if isinstance(state, runtime.TurnCompleted):
         stop_reason = state.stop_reason
         if draft is not None:
             result_state = "Completed"
         elif not ran:
             result_state = "NotRun"
-        elif isinstance(state.output, agents.InvalidOutput):
+        elif isinstance(state.output, runtime.InvalidOutput):
             result_state = "InvalidOutput"
         else:
             result_state = "Failed"
@@ -1034,12 +949,7 @@ async def _format(
 # ------------------------------------------------------------------------ entry
 
 
-# SDK errors that a retry of the whole process cannot fix: report them in result.json.
-_FINAL_ERRORS: tuple[type[BaseException], ...] = (
-    agents.AuthenticationError,
-    agents.PermissionDeniedError,
-    agents.UnsupportedAgentFeatureError,
-)
+_FINAL_ERRORS: tuple[type[BaseException], ...] = (runtime.CompletionError,)
 
 
 def _error_result(phase: Phase, m: hooks.Meter, exc: BaseException) -> AgentRunResult:

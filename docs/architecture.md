@@ -101,23 +101,18 @@ the long activities and of the workflow sit above the largest allowed deadline
 errors (429, 5xx, network) with backoff until the deadline, and GitHub API requests
 wait for a rate limit up to 15 minutes in total, never past H.
 
-## Two environments
+## Single environment & process isolation
 
-| Environment | Contains | Runs |
-|---|---|---|
-| **Worker** (`uv tool install`, or the Action's `venv-worker`) | `mistralai`, `mistralai-workflows`, httpx, pydantic, PyJWT, PyYAML | The CLI, the driver, the Workflows worker and all activities |
-| **Agent** (`msreview setup`, or the Action's `venv-agent`) | The same, plus `mistralai-agents` | Only the agent subprocesses (`python -m morning_star_review.agent <phase> <job dir>`) |
+Everything runs from one Apache-2.0 Python environment (`mistralai`,
+`mistralai-workflows`, `httpx`, `pydantic`, `PyJWT`, `PyYAML`). The explorer,
+verifier and formatter run directly on the `mistralai` chat completions SDK with no
+proprietary harness dependency.
 
-They are separate because importing the Agents SDK registers many extra Workflows
-activities and plugins (MCP tools, connectors, harness execution). A worker would
-then serve all of them on its task queue. The worker environment contains only the
-SDK's built-ins and our own activities. Tests enforce the boundary: no module outside
-`morning_star_review.agent` may import the Agents SDK, and the agent package is never
-imported in the worker environment.
-
-Both environments install the same version of this package. The Action builds both
-from `uv.lock` with `--frozen`. `msreview setup` builds the agent environment from
-hash-pinned requirements exported from the same lock file.
+Agent phases still execute in isolated child processes
+(`python -m morning_star_review.agent <phase> <job dir>`) with a strict environment
+allowlist (only `MISTRAL_API_KEY`, never GitHub tokens) and a read-only checkout
+boundary. Tests enforce the import boundary: no module outside
+`morning_star_review.agent` imports the agent runtime package.
 
 ## Large data stays on disk
 

@@ -44,6 +44,7 @@ __all__ = [
     "read_cooldown",
     "retry_after_of",
     "sdk_completion",
+    "sdk_retry_config",
 ]
 
 # The provider refused the call before any output (nothing billed): wait and try again,
@@ -174,28 +175,36 @@ def extend_cooldown(
 _SDK_CONFIG_WARNED = False
 
 
-def sdk_completion(model: str) -> Any | None:
-    """The completion config with the SDK retry policy of this module, or ``None``.
+def sdk_retry_config() -> Any | None:
+    """RetryConfig for ``mistralai.client.Mistral``: disable SDK-internal sleeps.
 
-    ``agents.Agent(completion=...)`` with this config sends the same requests as the
-    default config; only the SDK's Retry-After wait is capped. The config classes are
-    not re-exported by ``mistralai.agents``, so a failing import or construction falls
-    back to the SDK defaults (logged once per process).
+    The SDK's ``retry_with_backoff_async`` honors uncapped ``Retry-After`` headers on
+    retried responses, which would sleep past the phase budget without pausing the
+    meter clock. Using ``strategy="none"`` hands every 429, 5xx and transport error
+    straight back to ``runner.py``, which pauses clocks, caps waits and shares cooldowns.
     """
     global _SDK_CONFIG_WARNED
     try:
-        from mistralai.vibe.harness.runtime.completion import RetryConfig
-        from mistralai.vibe.harness.runtime.completion.config import MistralCompletionConfig
+        from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
 
-        return MistralCompletionConfig(
-            model=model,
-            retry=RetryConfig(
-                max_attempts=SDK_MAX_ATTEMPTS,
-                retry_after_max_wait_seconds=SDK_RETRY_AFTER_CAP_S,
+        return RetryConfig(
+            strategy="none",
+            backoff=BackoffStrategy(
+                initial_interval=1000,
+                max_interval=5000,
+                exponent=2.0,
+                max_elapsed_time=15_000,
             ),
+            retry_connection_errors=False,
         )
-    except Exception:  # any SDK change: keep running with its defaults
+    except Exception:
         if not _SDK_CONFIG_WARNED:
             _SDK_CONFIG_WARNED = True
             _log("sdk retry config unavailable; using SDK defaults")
         return None
+
+
+def sdk_completion(model: str) -> Any | None:
+    """Backward-compatible alias returning ``sdk_retry_config()``."""
+    del model
+    return sdk_retry_config()

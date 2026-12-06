@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from fakegh import BOT, FakeGitHub
-from mistralai import workflows
 from wfkit import MISTRAL_KEY, PR_URL, STUB, TOKEN, Repo
 
 from morning_star_review.core.contract import (
@@ -22,7 +21,7 @@ from morning_star_review.core.contract import (
 from morning_star_review.core.naming import execution_id, parse_pr_url
 from morning_star_review.core.runctx import RunContext, clear_run_context, set_run_context
 from morning_star_review.core.seal import request_digest
-from morning_star_review.workflow import CodeReviewWorkflow
+from morning_star_review.workflow import run_review_workflow
 
 
 @dataclass
@@ -119,7 +118,7 @@ class Harness:
         clear_run_context()
         set_run_context(ctx)
         self.last_ctx = ctx
-        result = await workflows.execute_workflow(CodeReviewWorkflow, params=req)
+        result = await run_review_workflow(req)
         assert isinstance(result, ReviewOutcome)
         return result
 

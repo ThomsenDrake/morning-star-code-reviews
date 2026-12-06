@@ -73,6 +73,7 @@ __all__ = [
     "CodeReviewWorkflow",
     "is_fatal",
     "needs_models",
+    "run_review_workflow",
 ]
 
 WF_NAME = "morning-star-code-review"
@@ -190,101 +191,101 @@ def _keep_going(ok: Sequence[object], failed: Sequence[Exception]) -> None:
         raise failed[0]
 
 
+async def _run_explore(req: ReviewRequest, snap: PrSnapshot, prep: Prepared) -> list[ExploreResult]:
+    if not prep.roles.ensemble:
+        return [await _explore.explore(ExploreInput(req=req, snap=snap, prep=prep))]
+    ok, failed = await _settled(
+        [
+            _explore.explore(ExploreInput(req=req, snap=snap, prep=prep, explorer=role))
+            for role in prep.roles.explorers
+        ]
+    )
+    _keep_going(ok, failed)
+    return ok
+
+
+async def _run_structure(
+    req: ReviewRequest, prep: Prepared, explores: list[ExploreResult]
+) -> list[ReviewDraft]:
+    if len(explores) == 1 and not prep.roles.ensemble:
+        inp = StructureInput(req=req, prep=prep, explore=explores[0])
+        return [await _structure.structure(inp)]
+    ok, failed = await _settled(
+        [_structure.structure(StructureInput(req=req, prep=prep, explore=e)) for e in explores]
+    )
+    _keep_going(ok, failed)
+    return ok
+
+
+async def _run_verify(
+    req: ReviewRequest, snap: PrSnapshot, prep: Prepared, merged: MergeResult
+) -> VerifyResult | None:
+    try:
+        return await _verify.verify(VerifyInput(req=req, snap=snap, prep=prep, merge=merged))
+    except Exception as exc:
+        if is_fatal(exc):
+            raise
+        return None
+
+
+async def run_review_workflow(req: ReviewRequest) -> ReviewOutcome:
+    snap: PrSnapshot | None = None
+    stage: Stage = "fetch_pr"
+    try:
+        snap = await _fetch_pr.fetch_pr(req)
+        if snap.skip is not None:
+            stage = "publish"
+            return await _publish.publish(PublishInput(req=req, snap=snap, final=None))
+        stage = "prepare"
+        prep = await _prepare.prepare(PrepareInput(req=req, snap=snap))
+        explores: list[ExploreResult] = []
+        drafts: list[ReviewDraft] = []
+        merged: MergeResult | None = None
+        verified: VerifyResult | None = None
+        if needs_models(prep):
+            stage = "explore"
+            explores = await _run_explore(req, snap, prep)
+            stage = "structure"
+            drafts = await _run_structure(req, prep, explores)
+            if prep.roles.uses_pipeline:
+                stage = "merge"
+                merged = await _merge.merge(MergeInput(req=req, prep=prep, drafts=drafts))
+                if prep.roles.verify_enabled and merged.candidates:
+                    stage = "verify"
+                    verified = await _run_verify(req, snap, prep, merged)
+        stage = "finalize"
+        final = await _finalize.finalize(
+            FinalizeInput(
+                req=req,
+                snap=snap,
+                prep=prep,
+                explore_seals=[e.seal for e in explores],
+                draft_seals=[d.seal for d in drafts],
+                merge=merged,
+                verify=verified,
+            )
+        )
+        stage = "publish"
+        return await _publish.publish(PublishInput(req=req, snap=snap, final=final))
+    except Exception as exc:
+        failure = FailureInput(
+            req=req,
+            snap=snap,
+            stage=stage,
+            error_type=failure_type(exc)[:100],
+            error_text=failure_text(exc),
+        )
+        with contextlib.suppress(Exception):
+            await _report_failure.report_failure(failure)
+        raise
+
+
 @workflows.workflow.define(
     name=WF_NAME,
-    workflow_display_name=WF_DISPLAY_NAME,
-    workflow_description=WF_DESCRIPTION,
     execution_timeout=EXECUTION_TIMEOUT,
     search_keys=SEARCH_KEYS,
 )
 class CodeReviewWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, req: ReviewRequest) -> ReviewOutcome:
-        snap: PrSnapshot | None = None
-        stage: Stage = "fetch_pr"
-        try:
-            snap = await _fetch_pr.fetch_pr(req)
-            if snap.skip is not None:
-                stage = "publish"
-                return await _publish.publish(PublishInput(req=req, snap=snap, final=None))
-            stage = "prepare"
-            prep = await _prepare.prepare(PrepareInput(req=req, snap=snap))
-            explores: list[ExploreResult] = []
-            drafts: list[ReviewDraft] = []
-            merged: MergeResult | None = None
-            verified: VerifyResult | None = None
-            if needs_models(prep):
-                stage = "explore"
-                explores = await self._explore(req, snap, prep)
-                stage = "structure"
-                drafts = await self._structure(req, prep, explores)
-                if prep.roles.uses_pipeline:
-                    stage = "merge"
-                    merged = await _merge.merge(MergeInput(req=req, prep=prep, drafts=drafts))
-                    if prep.roles.verify_enabled and merged.candidates:
-                        stage = "verify"
-                        verified = await self._verify(req, snap, prep, merged)
-            stage = "finalize"
-            # Every explorer's result and draft, by seal: finalize loads the sealed
-            # payloads from the run directory (they would overflow this payload).
-            final = await _finalize.finalize(
-                FinalizeInput(
-                    req=req,
-                    snap=snap,
-                    prep=prep,
-                    explore_seals=[e.seal for e in explores],
-                    draft_seals=[d.seal for d in drafts],
-                    merge=merged,
-                    verify=verified,
-                )
-            )
-            stage = "publish"
-            return await _publish.publish(PublishInput(req=req, snap=snap, final=final))
-        except Exception as exc:  # ActivityError on a worker; the raw exception locally
-            failure = FailureInput(
-                req=req,
-                snap=snap,
-                stage=stage,
-                error_type=failure_type(exc)[:100],
-                error_text=failure_text(exc),
-            )
-            # Best effort: the original error is what ends the execution.
-            with contextlib.suppress(Exception):
-                await _report_failure.report_failure(failure)
-            raise
-
-    async def _explore(
-        self, req: ReviewRequest, snap: PrSnapshot, prep: Prepared
-    ) -> list[ExploreResult]:
-        if not prep.roles.ensemble:
-            return [await _explore.explore(ExploreInput(req=req, snap=snap, prep=prep))]
-        ok, failed = await _settled(
-            [
-                _explore.explore(ExploreInput(req=req, snap=snap, prep=prep, explorer=role))
-                for role in prep.roles.explorers
-            ]
-        )
-        _keep_going(ok, failed)
-        return ok
-
-    async def _structure(
-        self, req: ReviewRequest, prep: Prepared, explores: list[ExploreResult]
-    ) -> list[ReviewDraft]:
-        if len(explores) == 1 and not prep.roles.ensemble:
-            inp = StructureInput(req=req, prep=prep, explore=explores[0])
-            return [await _structure.structure(inp)]
-        ok, failed = await _settled(
-            [_structure.structure(StructureInput(req=req, prep=prep, explore=e)) for e in explores]
-        )
-        _keep_going(ok, failed)
-        return ok
-
-    async def _verify(
-        self, req: ReviewRequest, snap: PrSnapshot, prep: Prepared, merged: MergeResult
-    ) -> VerifyResult | None:
-        try:
-            return await _verify.verify(VerifyInput(req=req, snap=snap, prep=prep, merge=merged))
-        except Exception as exc:
-            if is_fatal(exc):
-                raise
-            return None  # every candidate stays unconfirmed; the verdict says why
+        return await run_review_workflow(req)

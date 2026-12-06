@@ -14,13 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mistralai.agents import testing
 
 from morning_star_review.agent import hooks, ratelimit, runner
 from morning_star_review.core.contract import FormatterDraft, RunLimits
 from morning_star_review.core.runclock import RUN_DEADLINE_STOP
 
-from .conftest import NOTES_ONE, FakeTime, JobKit, budgets, candidate, flaky_model
+from .conftest import NOTES_ONE, FakeTime, JobKit, budgets, candidate, flaky_model, testing
 
 VERDICTS = """VERDICT c1
 status: confirmed
@@ -657,15 +656,14 @@ def test_cooldown_file_round_trip_and_damage(tmp_path: Path) -> None:
 
 
 def test_sdk_completion_config_caps_the_sdk_retry_wait() -> None:
-    config = ratelimit.sdk_completion("mistral-large-4")
+    config = ratelimit.sdk_retry_config()
     assert config is not None
-    assert config.model == "mistral-large-4"
-    assert config.retry.max_attempts == ratelimit.SDK_MAX_ATTEMPTS == 5
-    assert config.retry.retry_after_max_wait_seconds == ratelimit.SDK_RETRY_AFTER_CAP_S == 60
+    assert config.strategy == "none"
+    assert config.retry_connection_errors is False
     job = _job_for_build("mistral-large-4")
     for build in (runner.build_explorer, runner.build_verifier, runner.build_formatter):
-        assert build(job).completion is not None
-        assert build(job, sdk_retry=False).completion is None
+        assert build(job).sdk_retry is True
+        assert build(job, sdk_retry=False).sdk_retry is False
 
 
 def test_sdk_completion_falls_back_to_the_defaults(
@@ -676,18 +674,18 @@ def test_sdk_completion_falls_back_to_the_defaults(
     real_import = builtins.__import__
 
     def no_config(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name.startswith("mistralai.vibe.harness.runtime.completion"):
+        if name.startswith("mistralai.client.utils.retries"):
             raise ImportError(name)
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", no_config)
     monkeypatch.setattr(ratelimit, "_SDK_CONFIG_WARNED", False)
-    assert ratelimit.sdk_completion("mistral-large-4") is None
-    assert ratelimit.sdk_completion("mistral-large-4") is None
+    assert ratelimit.sdk_retry_config() is None
+    assert ratelimit.sdk_retry_config() is None
     err = capsys.readouterr().err
     assert err.count("sdk retry config unavailable; using SDK defaults") == 1
-    agent = runner.build_explorer(_job_for_build("mistral-large-4"))
-    assert agent.completion is None and agent.model == "mistral-large-4"
+    spec = runner.build_explorer(_job_for_build("mistral-large-4"))
+    assert spec.model == "mistral-large-4"
 
 
 def _job_for_build(model: str) -> Any:

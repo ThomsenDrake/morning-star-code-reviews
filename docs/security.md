@@ -201,11 +201,9 @@ write access can add it again after reading the change.
   and never requests changes.
 - Members of your Mistral workspace can read the execution history, which includes
   code excerpts.
-- Each PR leaves about one inactive deployment record in the workspace. The API cannot
-  delete these records.
-- The agent environment includes a proprietary, compiled component from PyPI
-  (`mistralai-vibe-harness`, a dependency of `mistralai-agents`). It runs with the
-  Mistral key and the read-only checkout. See [`NOTICE`](../NOTICE).
+- Each PR leaves about one inactive deployment record in the workspace when running
+  through Mistral Workflows. Set `local: "true"` on the Action to run in-process
+  without creating deployment records.
 
 ## Recommendations
 

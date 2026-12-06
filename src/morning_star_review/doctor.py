@@ -184,7 +184,7 @@ def run_doctor(
             "agent environment",
             same,
             f"{agent_python} (msreview {versions.get('version')}, "
-            f"mistralai-agents {versions.get('agents')})",
+            f"mistralai {versions.get('mistralai')})",
         )
     ok, detail = check_app_settings(src)
     report.add("github app (cli)", ok, detail, required=False)

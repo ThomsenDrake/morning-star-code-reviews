@@ -30,6 +30,7 @@ from morning_star_review.core.contract import (
     Usage,
     Verdict,
 )
+from morning_star_review.core.naming import github_server_url
 from morning_star_review.core.runclock import format_wait
 from morning_star_review.core.sanitize import (
     code_span,
@@ -145,7 +146,8 @@ def blob_url(
     owner: str, repo: str, head_sha: str, path: str, line: int | None, start: int | None = None
 ) -> str:
     """Link to the head version of a file (and line range) on github.com."""
-    url = f"https://github.com/{quote(owner)}/{quote(repo)}/blob/{quote(head_sha)}/{quote(path)}"
+    base = github_server_url()
+    url = f"{base}/{quote(owner)}/{quote(repo)}/blob/{quote(head_sha)}/{quote(path)}"
     if line is not None:
         url += f"#L{start}-L{line}" if start is not None and start != line else f"#L{line}"
     return url
@@ -347,7 +349,8 @@ def _location(s: SummaryInput, f: FinalFinding) -> str:
 
 
 def _thread_url(s: SummaryInput, comment_id: int) -> str:
-    return f"https://github.com/{quote(s.owner)}/{quote(s.repo)}/pull/{s.number}#discussion_r{comment_id}"
+    base = github_server_url()
+    return f"{base}/{quote(s.owner)}/{quote(s.repo)}/pull/{s.number}#discussion_r{comment_id}"
 
 
 def _cell(text: str, limit: int = 200) -> str:

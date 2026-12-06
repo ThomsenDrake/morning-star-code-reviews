@@ -28,18 +28,13 @@ classifiers = [
 # Worker environment. Never add mistralai-workflows extras here ([all], [mistralai],
 # [compression], [all-plugins]): they pull the Mistral plugin into the worker venv.
 dependencies = [
-  "mistralai==3.7.0",
-  "mistralai-workflows==3.19.0",
+  "mistralai==3.11.0",
+  "mistralai-workflows==4.0.1",
   "httpx>=0.28,<1",
   "pydantic>=2.12,<3",
   "pyjwt[crypto]>=2.15,<3",
   "pyyaml>=6,<7",
 ]
-
-[project.optional-dependencies]
-# Agent environment only. Pulls mistralai-vibe-harness (Proprietary) and
-# mistralai-vibe-sdk (no license metadata) from PyPI; see NOTICE.
-agent = ["mistralai-agents==1.1.3"]
 
 [project.scripts]
 msreview = "morning_star_review.cli:main"
@@ -140,7 +135,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 timeout = 120
 markers = [
-  "agent: needs the venv-agent environment (mistralai.agents importable)",
+  "agent: agent runtime and scripted model tests",
   "platform: opt-in; needs a Mistral Workflows key (MSREVIEW_PLATFORM_TESTS=1)",
   "e2e: opt-in live end-to-end runs (MSREVIEW_E2E=1)",
   "canary: opt-in request-shape canary (MSREVIEW_CANARY=1)",

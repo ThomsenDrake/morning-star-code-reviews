@@ -28,6 +28,11 @@ import httpx
 
 from morning_star_review._version import __version__
 from morning_star_review.core.errors import MsreviewError, MsreviewGitHubLasting
+from morning_star_review.core.naming import (
+    DEFAULT_API_URL,
+    github_api_url,
+    github_graphql_url,
+)
 from morning_star_review.core.redact import redact
 
 __all__ = [
@@ -42,7 +47,7 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-API_BASE = "https://api.github.com"
+API_BASE = DEFAULT_API_URL
 USER_AGENT = f"morning-star-code-reviews/{__version__}"
 MAX_RATE_WAIT_S = 60.0  # assumed wait for an exhausted limit without a reset time
 MAX_RATE_WAIT_TOTAL_S = 900.0  # rate-limit waits of one request, in total
@@ -207,7 +212,7 @@ class GitHubHttp:
         self,
         token: str | None,
         *,
-        base_url: str = API_BASE,
+        base_url: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Sleep | None = None,
         timeout_s: float = 30.0,
@@ -221,7 +226,16 @@ class GitHubHttp:
         """
         self._token = token
         self._wait_until = wait_until_epoch if wait_until_epoch is not None else _run_wait_until()
-        self._base = base_url.rstrip("/")
+        if base_url is not None:
+            resolved_base = base_url
+        elif transport is None and _test_transport is not None:
+            resolved_base = API_BASE
+        else:
+            resolved_base = github_api_url()
+        self._base = resolved_base.rstrip("/")
+        self._graphql_url = github_graphql_url(
+            None if (base_url is None and _test_transport is None) else self._base
+        )
         self._host = urlsplit(self._base).netloc
         self._scheme = urlsplit(self._base).scheme
         self._sleep: Sleep = sleep or asyncio.sleep
@@ -391,7 +405,7 @@ class GitHubHttp:
         is_mutation = query.lstrip().startswith("mutation")
         resp = await self._send(
             "POST",
-            "/graphql",
+            self._graphql_url,
             body={"query": query, "variables": variables},
             retry_errors=not is_mutation,
         )
