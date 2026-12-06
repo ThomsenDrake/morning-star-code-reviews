@@ -258,6 +258,29 @@ def _closed_entries(
     return [*dismissed, *earlier, *fixed, *old_fixed]
 
 
+def _remembered_rules(snap: PrSnapshot) -> list[str]:
+    """Merge prior remembered rules with new authorised ``--remember`` dismiss commands."""
+    recorded = {p.id: p for p in snap.prior.findings} if snap.prior else {}
+    rules: list[str] = []
+    seen: set[str] = set()
+    for r in snap.prior.remembered_rules if snap.prior is not None else ():
+        key = " ".join(r.split()).lower()
+        if key and key not in seen:
+            seen.add(key)
+            rules.append(r[:300])
+    for c in snap.dismiss_commands:
+        if not c.remember:
+            continue
+        p = recorded.get(c.id)
+        if p is None or p.state == "fixed":
+            continue
+        key = " ".join(c.remember.split()).lower()
+        if key and key not in seen:
+            seen.add(key)
+            rules.append(c.remember[:300])
+    return rules[:20]
+
+
 def _state(
     snap: PrSnapshot,
     info: RunInfo,
@@ -302,6 +325,7 @@ def _state(
             "refused_resolves": list(prior.refused_resolves) if prior else [],
             "blockers": list(assessment.blockers)[:20],
             "not_opened": [p[:500] for p in not_opened][:100],
+            "remembered_rules": _remembered_rules(snap),
         }
     )
 
@@ -497,6 +521,7 @@ def finalize(
         blocking_severity=cfg.blocking_severity,
         closed=[f for f in state.findings if f.state in ("fixed", "dismissed")],
         command_notes=_command_notes(snap),
+        remembered_rules=state.remembered_rules,
     )
     return FinalReview(
         verdict=verdict,

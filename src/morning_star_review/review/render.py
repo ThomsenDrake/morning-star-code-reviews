@@ -269,6 +269,8 @@ class SummaryInput:
     closed: Sequence[PriorFinding] = ()
     # Why `/msreview` commands did nothing.
     command_notes: Sequence[str] = ()
+    # Durable dismissal rules remembered via `/msreview dismiss <id> --remember <rule>`.
+    remembered_rules: Sequence[str] = ()
 
 
 def _plural(n: int, word: str, plural: str | None = None) -> str:
@@ -687,6 +689,26 @@ def _shorten(text: str, limit: int) -> str:
     return head + note
 
 
+def _remembered_rules_section(s: SummaryInput) -> str:
+    """Active ``--remember`` rules and a ready-to-paste ``.morning-star-review.yml`` snippet."""
+    cleaned = [strip_markers(" ".join(r.split()))[:300] for r in s.remembered_rules if r.strip()]
+    if not cleaned:
+        return ""
+    bullets = "\n".join(f"- {_cell(r, 300)}" for r in cleaned)
+    yaml_lines = ["review:", "  instructions: |"] + [f"    - {r}" for r in cleaned]
+    snippet = _fenced("\n".join(yaml_lines), "yaml")
+    body = (
+        f"{bullets}\n\n"
+        "To keep these rules across future pull requests, add them to "
+        "`.morning-star-review.yml` on the base branch:\n\n"
+        f"{snippet}"
+    )
+    return (
+        f"<details><summary>Remembered dismissal rules ({len(cleaned)})</summary>\n\n"
+        f"{body}\n\n</details>"
+    )
+
+
 def _summary_sections(s: SummaryInput, *, explanations: bool = True) -> list[str]:
     """The sections after the headline; the last one is the coverage."""
     return [
@@ -696,6 +718,7 @@ def _summary_sections(s: SummaryInput, *, explanations: bool = True) -> list[str
         _explanations_section(s) if explanations else "",
         _possible_section(s),
         _closed_section(s),
+        _remembered_rules_section(s),
         _coverage_section(s),
     ]
 

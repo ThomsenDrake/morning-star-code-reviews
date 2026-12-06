@@ -57,7 +57,7 @@ from morning_star_review.core.proc import run_git
 from morning_star_review.core.runctx import RunContext, clear_run_context, set_run_context
 from morning_star_review.core.sanitize import without_controls
 from morning_star_review.core.seal import request_digest, seal
-from morning_star_review.diff import prepass, related
+from morning_star_review.diff import guidance, prepass, related
 from morning_star_review.diff.anchors import build_anchor_map
 from morning_star_review.diff.incremental import ScopeDecision
 from morning_star_review.diff.patch import FilePatch, Hunk, git_diff_patches
@@ -490,10 +490,23 @@ def _build_local_prepared(
         ranked = [spec.patches[p] for p in full.ranked if p in spec.patches]
         defs = related.collect(repo_dir, ranked, {f.path for f in files})
     write_json_atomic(run_dir / RELATED_JSON, related.dump_related(defs))
+    repo_docs: list[tuple[str, str]] = []
+    if cfg.auto_guidance and not no_models and spec.base_sha != EMPTY_TREE_SHA:
+        repo_docs = guidance.collect_repo_guidance(repo_dir, spec.base_sha)
     prompt = (
         ""
         if no_models
-        else render_prompt(snap, full, scope, [], cfg, boundary, cfg.budgets, related=defs)
+        else render_prompt(
+            snap,
+            full,
+            scope,
+            [],
+            cfg,
+            boundary,
+            cfg.budgets,
+            related=defs,
+            repo_docs=repo_docs,
+        )
     )
     prompt_sha = write_text_atomic(run_dir / PROMPT_TXT, prompt)
     progress(

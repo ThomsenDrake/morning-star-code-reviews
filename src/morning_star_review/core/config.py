@@ -147,6 +147,7 @@ class RepoVerify(Contract):
 
 class RepoContext(Contract):
     related_definitions: bool = True
+    auto_guidance: bool = True
 
 
 class RepoConfig(Contract):
@@ -647,5 +648,6 @@ def resolve(
         checks=file.checks and policy.checks,
         suggestions=file.suggestions and policy.suggestions,
         related_definitions=file.context.related_definitions,
+        auto_guidance=file.context.auto_guidance,
     )
     return cfg, warnings

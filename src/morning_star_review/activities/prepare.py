@@ -37,7 +37,7 @@ from morning_star_review.core.guard import guard
 from morning_star_review.core.jsonio import write_json_atomic, write_model, write_text_atomic
 from morning_star_review.core.runctx import RunContext
 from morning_star_review.core.seal import seal
-from morning_star_review.diff import prepass, related
+from morning_star_review.diff import guidance, prepass, related
 from morning_star_review.diff.anchors import build_anchor_map
 from morning_star_review.diff.incremental import ScopeDecision, decide_scope
 from morning_star_review.diff.patch import FilePatch, local_patches, parse_patch
@@ -255,11 +255,33 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
             run_roles = cfg.incremental_roles
 
     priors = list(prior.findings) if prior is not None else []
+    repo_docs: list[tuple[str, str]] = []
+    if cfg.auto_guidance and not no_models:
+        repo_docs = guidance.collect_repo_guidance(repo_dir, snap.merge_base_sha)
+    remembered: list[str] = []
+    seen_rules: set[str] = set()
+    for r in [
+        *(prior.remembered_rules if prior is not None else ()),
+        *(c.remember for c in snap.dismiss_commands if c.remember),
+    ]:
+        key = " ".join(r.split()).lower()
+        if key and key not in seen_rules:
+            seen_rules.add(key)
+            remembered.append(r)
     if no_models:
         prompt = ""  # no model call: nothing (more) that needs a review
     else:
         prompt = render_prompt(
-            snap, prompt_plan, scope, priors, cfg, boundary, cfg.budgets, related=defs
+            snap,
+            prompt_plan,
+            scope,
+            priors,
+            cfg,
+            boundary,
+            cfg.budgets,
+            related=defs,
+            repo_docs=repo_docs,
+            remembered_rules=remembered[:20],
         )
     prompt_sha = write_text_atomic(run_dir / PROMPT_TXT, prompt)
     progress(

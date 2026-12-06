@@ -126,7 +126,8 @@ _DISMISSED = """\
 If a <dismissed_findings> block is present, the maintainers have looked at those
 findings and decided that they are not problems. Do not report any of them again: not
 in other words, not at another line and not with another severity. Write no PRIOR line
-for them."""
+for them. If a <remembered_rules> block is present, follow those maintainer-recorded
+dismissal rules so you do not repeat previously rejected false-positive patterns."""
 
 
 def explorer_instructions(variant: Literal["full", "incremental"], max_tool_calls: int) -> str:

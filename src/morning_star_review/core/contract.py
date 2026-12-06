@@ -267,6 +267,7 @@ class ResolvedConfig(Contract):
     checks: bool = True
     suggestions: bool = True
     related_definitions: bool = True
+    auto_guidance: bool = True
     # sha256 over the settings that change what a review finds; budgets, labels, the
     # blocking severity and usage display are excluded so changing them does not force
     # a full re-review.
@@ -297,6 +298,7 @@ def compute_config_hash(cfg: ResolvedConfig) -> str:
         "exclude": list(cfg.exclude),
         "suggestions": cfg.suggestions,
         "related_definitions": cfg.related_definitions,
+        "auto_guidance": cfg.auto_guidance,
     }
     text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -382,15 +384,19 @@ class PriorState(Contract):
     not_opened: list[Annotated[str, StringConstraints(max_length=500)]] = Field(
         default_factory=list, max_length=100
     )
+    remembered_rules: list[Annotated[str, StringConstraints(max_length=300)]] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class DismissCommand(Contract):
-    """A ``/msreview dismiss <id> <reason>`` command by someone who may dismiss findings."""
+    """A ``/msreview dismiss <id> <reason> [--remember <rule>]`` command by an authorised user."""
 
     id: str = Field(pattern=r"^f[0-9a-f]{6,32}$")
     by: str = Field(min_length=1, max_length=100)  # the commenter's login
     reason: str = Field(default="", max_length=200)  # PR text: sanitise before display
     comment_id: int = Field(ge=1)
+    remember: str | None = Field(default=None, max_length=300)
 
 
 class PrSnapshot(Sealed):

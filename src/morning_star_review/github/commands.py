@@ -34,11 +34,13 @@ DISMISS_HINT = "/msreview dismiss <id> <reason>"
 MAX_COMMANDS = 100
 _MAX_NOTES = 20
 _REASON_MAX = 200
+_REMEMBER_MAX = 300
 
 ReviewCommand = Literal["review", "full"]
 
 _COMMAND = re.compile(r"^/msreview[ \t]+dismiss\b(?P<rest>.*)$", re.IGNORECASE)
 _REVIEW_COMMAND = re.compile(r"^/msreview[ \t]+(?P<cmd>review|full)\b", re.IGNORECASE)
+_REMEMBER_FLAG = re.compile(r"(?:^|[ \t]+)--remember(?:=|[ \t]+|$)(?P<rule>.*)$", re.IGNORECASE)
 _ID = re.compile(r"`?(f[0-9a-f]{6,32})`?[,;:]?", re.IGNORECASE)
 _FENCE = re.compile(r"^(`{3,}|~{3,})")
 _LEADING = " \t:;,.-–—"  # noqa: RUF001 - separators people type between the ids and the reason
@@ -46,10 +48,12 @@ _LEADING = " \t:;,.-–—"  # noqa: RUF001 - separators people type between the
 
 @dataclass(frozen=True)
 class DismissLine:
-    """One ``/msreview dismiss`` line: the finding ids it names and the reason."""
+    """One ``/msreview dismiss`` line: finding ids, reason, and optional ``--remember`` rule."""
 
     ids: tuple[str, ...]
     reason: str
+    remember: str | None = None
+    empty_remember: bool = False
 
 
 def _command_lines(body: str) -> list[str]:
@@ -85,8 +89,15 @@ def parse_review_command(body: str) -> ReviewCommand | None:
     return found
 
 
+def _strip_quotes(text: str) -> str:
+    s = text.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'", "`"):
+        return s[1:-1].strip()
+    return s
+
+
 def parse_dismiss_lines(body: str) -> list[DismissLine]:
-    """The ``dismiss`` commands in a comment body: finding ids and the reason."""
+    """The ``dismiss`` commands in a comment body: finding ids, reason, and ``--remember`` rule."""
     found: list[DismissLine] = []
     for line in _command_lines(body):
         match = _COMMAND.match(line)
@@ -97,8 +108,30 @@ def parse_dismiss_lines(body: str) -> list[DismissLine]:
         while words and (m := _ID.fullmatch(words[0])):
             ids.append(m.group(1).lower())
             words.pop(0)
-        reason = " ".join(words).lstrip(_LEADING).strip()
-        found.append(DismissLine(tuple(dict.fromkeys(ids)), reason[:_REASON_MAX]))
+        tail = " ".join(words)
+        remember: str | None = None
+        empty_remember = False
+        rem_match = _REMEMBER_FLAG.search(tail)
+        if rem_match is not None:
+            before = tail[: rem_match.start()]
+            rule = _strip_quotes(rem_match.group("rule"))
+            if rule:
+                remember = rule[:_REMEMBER_MAX]
+            else:
+                empty_remember = True
+            reason = before.lstrip(_LEADING).strip()
+            if not reason and remember:
+                reason = remember
+        else:
+            reason = tail.lstrip(_LEADING).strip()
+        found.append(
+            DismissLine(
+                tuple(dict.fromkeys(ids)),
+                reason[:_REASON_MAX],
+                remember=remember,
+                empty_remember=empty_remember,
+            )
+        )
     return found
 
 
@@ -151,13 +184,19 @@ async def collect_commands(
         for line in lines:
             if not line.ids:
                 out.ignored.append(f"a dismiss command by {login} names no finding id")
+            if line.empty_remember:
+                out.ignored.append(f"a --remember flag by {login} had no rule text")
             for fid in line.ids:
                 if fid in seen or len(out.dismissals) >= MAX_COMMANDS:
                     continue
                 seen.add(fid)
                 out.dismissals.append(
                     DismissCommand(
-                        id=fid, by=login[:100], reason=line.reason, comment_id=comment_id
+                        id=fid,
+                        by=login[:100],
+                        reason=line.reason,
+                        comment_id=comment_id,
+                        remember=line.remember,
                     )
                 )
     out.ignored = list(dict.fromkeys(out.ignored))[:_MAX_NOTES]
