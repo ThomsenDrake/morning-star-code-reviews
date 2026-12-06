@@ -86,10 +86,11 @@ def clone_url(snap: PrSnapshot) -> str:
     from morning_star_review.core.naming import github_host, github_server_url
 
     base = github_server_url()
+    configured = github_host()
+    allowed = {"github.com", "www.github.com"} if configured == "github.com" else {configured}
     parts = urlsplit(snap.html_url)
-    allowed = {"github.com", "www.github.com", github_host()}
     if (
-        parts.scheme in ("http", "https")
+        parts.scheme == "https"
         and parts.hostname
         and parts.hostname.lower() in allowed
         and parts.username is None

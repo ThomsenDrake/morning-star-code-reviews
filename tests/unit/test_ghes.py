@@ -45,8 +45,14 @@ def test_github_url_resolution_from_server_url_only() -> None:
 def test_github_url_resolution_rejects_bad_urls() -> None:
     with pytest.raises(ValueError, match="GITHUB_API_URL"):
         github_api_url({"GITHUB_API_URL": "ftp://ghe.corp.example/api/v3"})
+    with pytest.raises(ValueError, match="GITHUB_API_URL"):
+        github_api_url({"GITHUB_API_URL": "http://ghe.corp.example/api/v3"})
+    with pytest.raises(ValueError, match="GITHUB_SERVER_URL"):
+        github_server_url({"GITHUB_SERVER_URL": "http://ghe.corp.example"})
     with pytest.raises(ValueError, match="GITHUB_SERVER_URL"):
         github_server_url({"GITHUB_SERVER_URL": "https://user:pass@ghe.corp.example"})
+    with pytest.raises(ValueError, match="GITHUB_GRAPHQL_URL"):
+        github_graphql_url(env={"GITHUB_GRAPHQL_URL": "http://ghe.corp.example/api/graphql"})
 
 
 def test_parse_pr_url_ghes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,7 +69,13 @@ def test_parse_pr_url_ghes(monkeypatch: pytest.MonkeyPatch) -> None:
     ref_short = parse_pr_url("acme/widgets#42")
     assert ref_short == ref_web
 
-    with pytest.raises(ValueError, match=r"not a github\.com URL"):
+    with pytest.raises(ValueError, match="does not match configured server"):
+        parse_pr_url("https://github.com/acme/widgets/pull/42")
+
+    with pytest.raises(ValueError, match="does not match configured server"):
+        parse_pr_url("https://api.github.com/repos/acme/widgets/pulls/42")
+
+    with pytest.raises(ValueError, match="does not match configured server"):
         parse_pr_url("https://evil.example/acme/widgets/pull/42")
 
 

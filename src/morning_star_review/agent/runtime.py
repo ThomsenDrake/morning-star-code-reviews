@@ -326,8 +326,36 @@ def extract_reply(response: Any) -> LlmReply:
     )
 
 
+def _transport_exception_types() -> tuple[
+    tuple[type[BaseException], ...], tuple[type[BaseException], ...]
+]:
+    timeouts: list[type[BaseException]] = [httpx.TimeoutException, TimeoutError]
+    http_errors: list[type[BaseException]] = [httpx.HTTPError, OSError]
+    try:
+        from mistralai.client import sdk as _mistral_sdk
+
+        sdk_httpx = getattr(_mistral_sdk, "httpx", None)
+    except Exception:
+        sdk_httpx = None
+    if sdk_httpx is not None:
+        t_cls = getattr(sdk_httpx, "TimeoutException", None)
+        if isinstance(t_cls, type) and issubclass(t_cls, BaseException) and t_cls not in timeouts:
+            timeouts.append(t_cls)
+        e_cls = getattr(sdk_httpx, "HTTPError", None)
+        if (
+            isinstance(e_cls, type)
+            and issubclass(e_cls, BaseException)
+            and e_cls not in http_errors
+        ):
+            http_errors.append(e_cls)
+    return tuple(timeouts), tuple(http_errors)
+
+
+_TIMEOUT_ERRORS, _HTTP_ERRORS = _transport_exception_types()
+
+
 def classify_exception(exc: BaseException) -> CompletionError:
-    """Classify an exception from ``mistralai`` or ``httpx`` for retry handling."""
+    """Classify an exception from ``mistralai`` or ``httpx``/``httpx2`` for retry handling."""
     if isinstance(exc, CompletionError):
         return exc
     if isinstance(exc, SDKError):
@@ -353,11 +381,11 @@ def classify_exception(exc: BaseException) -> CompletionError:
         if isinstance(status, int) and 400 <= status < 500:
             return CompletionError("completion_rejected", msg, retryable=False)
         return CompletionError("completion_failed", msg, retryable=True)
-    if isinstance(exc, httpx.TimeoutException | TimeoutError):
+    if isinstance(exc, _TIMEOUT_ERRORS):
         return CompletionError(
             "completion_timed_out", f"{type(exc).__name__}: {exc}", retryable=True
         )
-    if isinstance(exc, httpx.HTTPError | OSError):
+    if isinstance(exc, _HTTP_ERRORS):
         return CompletionError("completion_failed", f"{type(exc).__name__}: {exc}", retryable=True)
     return CompletionError("completion_failed", f"{type(exc).__name__}: {exc}", retryable=False)
 
@@ -540,7 +568,7 @@ class ChatSession:
                 tool_choice = None
 
             remaining = max(1.0, end() - m.clock())
-            call_timeout = min(self.spec.first_output_timeout_seconds, remaining)
+            call_timeout = remaining
 
             try:
                 reply = await self._call_with_deadline(

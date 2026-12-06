@@ -271,6 +271,66 @@ def test_prepare_repo_dir_isolates_worktree_from_live_repo(tmp_path: Path) -> No
     assert "edited" in (isolated / "app.py").read_text()
 
 
+def test_prepare_repo_dir_updates_index_and_head_for_search_and_related(tmp_path: Path) -> None:
+    from morning_star_review.diff import related
+
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "lib.py").write_text("def compute_magic(x: int) -> int:\n    return x + 1\n")
+    (repo / "obsolete.py").write_text("OLD_MARKER = 1\n")
+    _git(repo, "add", "lib.py", "obsolete.py")
+    _git(repo, "commit", "-m", "add lib and obsolete")
+
+    (repo / "lib.py").write_text(
+        "def compute_magic(x: int, factor: int) -> int:\n    return x * factor\n"
+    )
+    (repo / "caller.py").write_text("from lib import compute_magic\n\nRES = compute_magic(2, 3)\n")
+    (repo / "obsolete.py").unlink()
+
+    spec = local_diff.resolve_local_diff(repo)
+    run_dir = tmp_path / "run_wt"
+    run_dir.mkdir()
+    isolated = Path(local_diff._prepare_repo_dir(spec, run_dir))
+
+    tracked = set(_git(isolated, "ls-files").splitlines())
+    assert "caller.py" in tracked
+    assert "obsolete.py" not in tracked
+    grep_out = _git(isolated, "grep", "-n", "compute_magic")
+    assert "caller.py" in grep_out
+    defs = related.collect(str(isolated), [spec.patches["caller.py"]], {"caller.py"})
+    assert any(d.name == "compute_magic" and "factor: int" in d.render() for d in defs)
+
+    _git(repo, "add", "lib.py")
+    spec_staged = local_diff.resolve_local_diff(repo, staged=True)
+    run_dir_staged = tmp_path / "run_staged"
+    run_dir_staged.mkdir()
+    isolated_staged = Path(local_diff._prepare_repo_dir(spec_staged, run_dir_staged))
+    head_lib = _git(isolated_staged, "show", "HEAD:lib.py")
+    assert "factor: int" in head_lib
+
+
+async def test_oversized_untracked_file_makes_review_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    monkeypatch.setattr(local_diff, "_MAX_UNTRACKED_BYTES", 100)
+    (repo / "migration.sql").write_text("SELECT 1;\n" * 30)
+
+    cfg = local_diff.LocalDiffConfig(
+        repo_path=repo,
+        ref_range=None,
+        staged=False,
+        overrides=RunOverrides(preset="single"),
+        policy=OperatorPolicy(trust_repo_config_models=False),
+        agent_python="/nonexistent/python",
+        deadline_s=1800.0,
+    )
+    res, code = await local_diff.run_local_diff(cfg, KEY)
+    assert code == 0
+    assert res.outcome.verdict == "incomplete"
+    assert res.outcome.ready is False
+    assert any("migration.sql" in r for r in res.outcome.verdict_reasons)
+
+
 def test_cli_diff_agent_format_and_usage_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:

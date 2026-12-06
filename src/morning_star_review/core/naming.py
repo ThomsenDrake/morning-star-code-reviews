@@ -62,7 +62,7 @@ def _normalize_origin_url(raw: str, name: str) -> str:
     text = raw.strip().rstrip("/")
     parts = urlsplit(text)
     if (
-        parts.scheme.lower() not in {"http", "https"}
+        parts.scheme.lower() != "https"
         or not parts.hostname
         or parts.username is not None
         or parts.password is not None
@@ -167,8 +167,9 @@ def parse_pr_url(
     )
     server_host = (urlsplit(resolved_server).hostname or "").lower()
     api_host = (urlsplit(resolved_api).hostname or "").lower()
-    allowed_hosts = set(_GITHUB_HOSTS) | {server_host}
-    bare_hosts = (*_BARE_HOSTS, f"{server_host}/", f"{api_host}/")
+    is_cloud = server_host in _GITHUB_HOSTS
+    allowed_hosts = set(_GITHUB_HOSTS) if is_cloud else {server_host}
+    bare_hosts = _BARE_HOSTS if is_cloud else (f"{server_host}/", f"{api_host}/")
 
     m = _SHORTHAND.match(text)
     if m:
@@ -184,11 +185,11 @@ def parse_pr_url(
         if parts.port is not None or parts.username is not None or parts.password is not None:
             raise ValueError(f"not a GitHub pull request URL: {s!r}")
         segments = [p for p in parts.path.split("/") if p]
-        if host == "api.github.com":
+        if is_cloud and host == "api.github.com":
             if len(segments) >= 5 and segments[0] == "repos" and segments[3] == "pulls":
                 return _make_ref(segments[1], segments[2], segments[4], s, DEFAULT_SERVER_URL)
             raise ValueError(f"not a GitHub pull request URL: {s!r}")
-        if host == api_host and api_host not in _GITHUB_HOSTS:
+        if not is_cloud and host == api_host:
             if (
                 len(segments) >= 7
                 and segments[0] == "api"
@@ -200,8 +201,12 @@ def parse_pr_url(
             if len(segments) >= 5 and segments[0] == "repos" and segments[3] == "pulls":
                 return _make_ref(segments[1], segments[2], segments[4], s, resolved_server)
         if host not in allowed_hosts:
-            raise ValueError(f"not a github.com URL: {s!r}")
-        target_server = DEFAULT_SERVER_URL if host in _GITHUB_HOSTS else resolved_server
+            if is_cloud:
+                raise ValueError(f"not a github.com URL: {s!r}")
+            raise ValueError(
+                f"PR URL host {host!r} does not match configured server {server_host!r}"
+            )
+        target_server = DEFAULT_SERVER_URL if is_cloud else resolved_server
     else:
         segments = [p for p in text.split("/") if p]
         target_server = resolved_server

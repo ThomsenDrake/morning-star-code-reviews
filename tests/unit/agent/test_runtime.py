@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -103,10 +104,117 @@ def test_classify_sdk_error(
 
 
 def test_classify_transport_errors() -> None:
+    from mistralai.client import sdk as mistral_sdk
+
     to = runtime.classify_exception(httpx.ReadTimeout("timed out"))
     assert to.code == "completion_timed_out" and to.retryable is True
     net = runtime.classify_exception(httpx.ConnectError("reset"))
     assert net.code == "completion_failed" and net.retryable is True
+
+    sdk_httpx = getattr(mistral_sdk, "httpx", None)
+    assert sdk_httpx is not None
+    to2 = runtime.classify_exception(sdk_httpx.ReadTimeout("timed out"))
+    assert to2.code == "completion_timed_out" and to2.retryable is True
+    net2 = runtime.classify_exception(sdk_httpx.ConnectError("reset"))
+    assert net2.code == "completion_failed" and net2.retryable is True
+
+
+async def test_session_passes_remaining_turn_budget_as_timeout(tmp_path: Path) -> None:
+    from morning_star_review.agent import hooks
+    from morning_star_review.core.contract import AgentBudgets
+
+    seen_timeouts: list[float] = []
+
+    class CaptureBackend:
+        async def complete(self, **kwargs: Any) -> runtime.LlmReply:
+            seen_timeouts.append(kwargs["timeout_s"])
+            return runtime.LlmReply(text="done", finish_reason="stop")
+
+    clock_t = [1000.0]
+    budgets = AgentBudgets(
+        max_tool_calls=10,
+        max_llm_calls=10,
+        grace_llm_calls=1,
+        explore_seconds=600,
+        grace_seconds=60,
+        rescue_seconds=60,
+        max_context_tokens=100_000,
+        auto_compact_threshold=150_000,
+        max_tool_output_chars=10_000,
+        max_cost_usd=1.0,
+    )
+    m = hooks.Meter(
+        hooks.MeterState(
+            phase="explore",
+            model="zai-glm-5-4",
+            started_epoch=1000.0,
+            deadline_epoch=1600.0,
+            llm_call_limit=10,
+        ),
+        budgets,
+        price_in_per_m=1.0,
+        price_out_per_m=1.0,
+        path=tmp_path / "meter.json",
+        clock=lambda: clock_t[0],
+    )
+    spec = runtime.AgentSpec(
+        name="explorer",
+        model="zai-glm-5-4",
+        instructions="sys",
+        first_output_timeout_seconds=120.0,
+    )
+    session = runtime.ChatSession(spec=spec, backend=CaptureBackend(), hook=hooks.BudgetHook())
+    hooks.install_meter(m)
+    try:
+        state = await session.run("review", m=m, end=lambda: 1300.0)
+    finally:
+        hooks.install_meter(None)
+    assert isinstance(state, runtime.TurnCompleted)
+    assert seen_timeouts == [300.0]
+
+
+async def test_backend_returns_503_retry_after_without_sleeping() -> None:
+    import time
+
+    from mistralai.client import sdk as mistral_sdk
+
+    sdk_httpx = getattr(mistral_sdk, "httpx", None)
+    assert sdk_httpx is not None
+
+    calls = 0
+
+    def handler(_request: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return sdk_httpx.Response(
+            503,
+            headers={"Retry-After": "180"},
+            json={"message": "service unavailable"},
+        )
+
+    backend = runtime.MistralChatBackend(api_key="test-key", sdk_retry=True)
+    backend._client = runtime.Mistral(
+        api_key="test-key",
+        async_client=sdk_httpx.AsyncClient(transport=sdk_httpx.MockTransport(handler)),
+    )
+    t0 = time.monotonic()
+    with pytest.raises(runtime.CompletionError) as exc_info:
+        await backend.complete(
+            model="zai-glm-5-4",
+            messages=[{"role": "user", "content": "hi"}],
+            tool_schemas=None,
+            tool_choice=None,
+            reasoning_effort=None,
+            response_format=None,
+            prompt_cache_key=None,
+            timeout_s=30.0,
+        )
+    elapsed = time.monotonic() - t0
+    assert calls == 1
+    assert elapsed < 2.0
+    assert exc_info.value.code == "completion_unavailable"
+    assert exc_info.value.retryable is True
+    assert exc_info.value.retry_after == 180.0
 
 
 def test_parse_retry_after_numeric_and_http_date() -> None:

@@ -658,9 +658,8 @@ def test_cooldown_file_round_trip_and_damage(tmp_path: Path) -> None:
 def test_sdk_completion_config_caps_the_sdk_retry_wait() -> None:
     config = ratelimit.sdk_retry_config()
     assert config is not None
-    assert config.strategy == "backoff"
-    assert config.status_codes_override == ["500", "502", "503", "504"]
-    assert "429" not in config.status_codes_override
+    assert config.strategy == "none"
+    assert config.retry_connection_errors is False
     job = _job_for_build("mistral-large-4")
     for build in (runner.build_explorer, runner.build_verifier, runner.build_formatter):
         assert build(job).sdk_retry is True

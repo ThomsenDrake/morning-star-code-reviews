@@ -176,25 +176,26 @@ _SDK_CONFIG_WARNED = False
 
 
 def sdk_retry_config() -> Any | None:
-    """RetryConfig for ``mistralai.client.Mistral``: fast retries for 5xx/transport only.
+    """RetryConfig for ``mistralai.client.Mistral``: disable SDK-internal sleeps.
 
-    HTTP 429 is intentionally excluded so rate-limit backoffs and ``Retry-After`` waits
-    happen in ``runner.py``, where the meter pauses phase clocks and shares cooldowns.
+    The SDK's ``retry_with_backoff_async`` honors uncapped ``Retry-After`` headers on
+    retried responses, which would sleep past the phase budget without pausing the
+    meter clock. Using ``strategy="none"`` hands every 429, 5xx and transport error
+    straight back to ``runner.py``, which pauses clocks, caps waits and shares cooldowns.
     """
     global _SDK_CONFIG_WARNED
     try:
         from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
 
         return RetryConfig(
-            strategy="backoff",
+            strategy="none",
             backoff=BackoffStrategy(
                 initial_interval=1000,
                 max_interval=5000,
                 exponent=2.0,
                 max_elapsed_time=15_000,
             ),
-            retry_connection_errors=True,
-            status_codes_override=["500", "502", "503", "504"],
+            retry_connection_errors=False,
         )
     except Exception:
         if not _SDK_CONFIG_WARNED:

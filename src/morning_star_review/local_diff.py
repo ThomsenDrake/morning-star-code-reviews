@@ -110,6 +110,7 @@ class LocalDiffSpec:
     files: list[PrFile]
     patches: dict[str, FilePatch]
     total_files: int
+    oversized_untracked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,9 @@ def _head_or_empty(repo_root: Path) -> tuple[str, str, bool]:
     return sha, branch, True
 
 
-def _untracked_patches(repo_root: Path, existing: set[str], limit: int) -> list[FilePatch]:
+def _untracked_patches(
+    repo_root: Path, existing: set[str], limit: int
+) -> tuple[list[FilePatch], list[str]]:
     res = run_git(
         str(repo_root),
         ["ls-files", "--others", "--exclude-standard", "-z"],
@@ -190,8 +193,9 @@ def _untracked_patches(repo_root: Path, existing: set[str], limit: int) -> list[
         check=False,
     )
     if res.returncode != 0 or not res.stdout:
-        return []
+        return [], []
     out: list[FilePatch] = []
+    oversized: list[str] = []
     for rel in res.stdout.split("\0"):
         if not rel or rel in existing:
             continue
@@ -203,6 +207,7 @@ def _untracked_patches(repo_root: Path, existing: set[str], limit: int) -> list[
         try:
             size = full.stat().st_size
             if size > _MAX_UNTRACKED_BYTES:
+                oversized.append(rel)
                 out.append(FilePatch(rel, None, "added", [], binary=False, no_newline_flags=False))
                 continue
             raw = full.read_bytes()
@@ -221,7 +226,7 @@ def _untracked_patches(repo_root: Path, existing: set[str], limit: int) -> list[
             hunks.append(hunk)
         no_nl = bool(text) and not text.endswith("\n")
         out.append(FilePatch(rel, None, "added", hunks, binary=False, no_newline_flags=no_nl))
-    return out
+    return out, oversized
 
 
 def _pr_file_from_patch(fp: FilePatch) -> PrFile:
@@ -263,6 +268,7 @@ def resolve_local_diff(
     head_commit, branch, has_head = _head_or_empty(repo_root)
 
     mode: DiffMode
+    oversized_untracked: list[str] = []
     if staged:
         mode = "staged"
         base_sha = head_commit
@@ -280,7 +286,10 @@ def resolve_local_diff(
         ref_label = f"working tree vs {base_ref}"
         patch_list = git_diff_patches(str(repo_root), [base_sha])
         seen = {fp.path for fp in patch_list}
-        patch_list.extend(_untracked_patches(repo_root, seen, max(0, MAX_FILES - len(patch_list))))
+        untracked, oversized_untracked = _untracked_patches(
+            repo_root, seen, max(0, MAX_FILES - len(patch_list))
+        )
+        patch_list.extend(untracked)
     elif "..." in ref_range:
         left, right = ref_range.split("...", 1)
         left_ref = left or "HEAD"
@@ -323,7 +332,10 @@ def resolve_local_diff(
         ref_label = f"working tree vs {ref_range}"
         patch_list = git_diff_patches(str(repo_root), [base_sha])
         seen = {fp.path for fp in patch_list}
-        patch_list.extend(_untracked_patches(repo_root, seen, max(0, MAX_FILES - len(patch_list))))
+        untracked, oversized_untracked = _untracked_patches(
+            repo_root, seen, max(0, MAX_FILES - len(patch_list))
+        )
+        patch_list.extend(untracked)
 
     total_files = len(patch_list)
     capped = patch_list[:MAX_FILES]
@@ -342,6 +354,7 @@ def resolve_local_diff(
         files=files,
         patches=patches,
         total_files=total_files,
+        oversized_untracked=tuple(oversized_untracked),
     )
 
 
@@ -369,6 +382,28 @@ def _overlay_worktree_files(spec: LocalDiffSpec, checkout_dir: Path) -> None:
         shutil.copyfile(src_real, dst)
 
 
+def _commit_snapshot(checkout_dir: Path, message: str) -> None:
+    run_git(
+        str(checkout_dir),
+        [
+            "-c",
+            "user.name=msreview",
+            "-c",
+            "user.email=msreview@local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "--no-verify",
+            "--quiet",
+            "-m",
+            message,
+        ],
+        timeout=60.0,
+        check=True,
+    )
+
+
 def _prepare_repo_dir(spec: LocalDiffSpec, run_dir: Path) -> str:
     """Return an isolated checkout directory under ``run_dir`` matching ``spec.mode``."""
     checkout_dir = run_dir / REPO_DIR
@@ -382,6 +417,7 @@ def _prepare_repo_dir(spec: LocalDiffSpec, run_dir: Path) -> str:
         tree_sha = _git_stdout(spec.repo_root, ["write-tree"])
         run_git(str(checkout_dir), ["read-tree", tree_sha], timeout=60.0, check=True)
         run_git(str(checkout_dir), ["checkout-index", "--all", "--force"], timeout=60.0, check=True)
+        _commit_snapshot(checkout_dir, "msreview staged snapshot")
     elif spec.mode == "worktree":
         if spec.head_sha != EMPTY_TREE_SHA:
             run_git(
@@ -391,6 +427,8 @@ def _prepare_repo_dir(spec: LocalDiffSpec, run_dir: Path) -> str:
                 check=True,
             )
         _overlay_worktree_files(spec, checkout_dir)
+        run_git(str(checkout_dir), ["add", "-A", "--force"], timeout=60.0, check=True)
+        _commit_snapshot(checkout_dir, "msreview worktree snapshot")
     else:
         run_git(
             str(checkout_dir),
@@ -463,6 +501,18 @@ def _build_local_prepared(
         f"on_demand={len(full.on_demand)} excluded={len(full.excluded)} "
         f"related={len(defs)} prompt_chars={len(prompt)}"
     )
+    partial_parts: list[str] = []
+    if full.partial_reason:
+        partial_parts.append(full.partial_reason)
+    if spec.oversized_untracked:
+        shown = ", ".join(spec.oversized_untracked[:3])
+        extra = len(spec.oversized_untracked) - 3
+        suffix = f" (+{extra} more)" if extra > 0 else ""
+        partial_parts.append(
+            "untracked file(s) exceeded the 2 MiB local diff limit and were omitted: "
+            f"{shown}{suffix}"
+        )
+    partial_reason = "; ".join(partial_parts)[:500] or None
     prep = Prepared(
         job_root=str(run_dir),
         repo_dir=repo_dir,
@@ -476,7 +526,7 @@ def _build_local_prepared(
         reviewable_paths=list(full.reviewable),
         anchors_sha256=anchors_sha,
         prior_for_prompt=[],
-        partial_reason=(full.partial_reason or "")[:500] or None,
+        partial_reason=partial_reason,
         roles=cfg.roles,
         budgets=cfg.budgets,
         boundary=boundary,
