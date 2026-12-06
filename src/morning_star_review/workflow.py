@@ -41,6 +41,7 @@ with workflows.workflow.unsafe.imports_passed_through():
     from morning_star_review.activities import publish as _publish
     from morning_star_review.activities import report_failure as _report_failure
     from morning_star_review.activities import structure as _structure
+    from morning_star_review.activities import thread_qa as _thread_qa
     from morning_star_review.activities import verify as _verify
     from morning_star_review.core import runclock as _runclock
     from morning_star_review.core.contract import (
@@ -59,6 +60,8 @@ with workflows.workflow.unsafe.imports_passed_through():
         ReviewRequest,
         Stage,
         StructureInput,
+        ThreadQaInput,
+        ThreadQaResult,
         VerifyInput,
         VerifyResult,
     )
@@ -228,6 +231,17 @@ async def _run_verify(
         return None
 
 
+async def _run_thread_qa(
+    req: ReviewRequest, snap: PrSnapshot, prep: Prepared
+) -> ThreadQaResult | None:
+    try:
+        return await _thread_qa.thread_qa(ThreadQaInput(req=req, snap=snap, prep=prep))
+    except Exception as exc:
+        if is_fatal(exc):
+            raise
+        return None
+
+
 async def run_review_workflow(req: ReviewRequest) -> ReviewOutcome:
     snap: PrSnapshot | None = None
     stage: Stage = "fetch_pr"
@@ -242,6 +256,7 @@ async def run_review_workflow(req: ReviewRequest) -> ReviewOutcome:
         drafts: list[ReviewDraft] = []
         merged: MergeResult | None = None
         verified: VerifyResult | None = None
+        qa_result: ThreadQaResult | None = None
         if needs_models(prep):
             stage = "explore"
             explores = await _run_explore(req, snap, prep)
@@ -253,6 +268,9 @@ async def run_review_workflow(req: ReviewRequest) -> ReviewOutcome:
                 if prep.roles.verify_enabled and merged.candidates:
                     stage = "verify"
                     verified = await _run_verify(req, snap, prep, merged)
+        if snap.thread_questions:
+            stage = "thread_qa"
+            qa_result = await _run_thread_qa(req, snap, prep)
         stage = "finalize"
         final = await _finalize.finalize(
             FinalizeInput(
@@ -263,6 +281,7 @@ async def run_review_workflow(req: ReviewRequest) -> ReviewOutcome:
                 draft_seals=[d.seal for d in drafts],
                 merge=merged,
                 verify=verified,
+                thread_qa=qa_result,
             )
         )
         stage = "publish"

@@ -17,7 +17,7 @@ EXIT_OK = 0
 EXIT_CRASH = 1
 EXIT_USAGE = 2
 EXIT_INVALID_JOB = 3
-PHASES = ("explore", "verify", "format")
+PHASES = ("explore", "verify", "format", "qa")
 # Settings that would send model requests, and the key, to another endpoint (DESIGN 6.8).
 # The launcher never forwards them; the entry point drops them too, in case a caller does.
 ENDPOINT_OVERRIDES = (

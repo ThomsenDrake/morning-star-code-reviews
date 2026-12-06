@@ -34,14 +34,19 @@ from morning_star_review.core.contract import (
     ResolvedConfig,
     ReviewRequest,
     SkipReason,
+    ThreadQuestion,
 )
-from morning_star_review.core.errors import MsreviewBadRequest
+from morning_star_review.core.errors import MsreviewBadRequest, MsreviewError
 from morning_star_review.core.jsonio import read_verified, write_json_atomic
 from morning_star_review.core.naming import parse_pr_url
 from morning_star_review.core.runctx import RunContext
 from morning_star_review.diff.incremental import major_version
 from morning_star_review.github import graphql
-from morning_star_review.github.commands import Commands, collect_commands
+from morning_star_review.github.commands import (
+    Commands,
+    collect_commands,
+    collect_thread_questions,
+)
 from morning_star_review.github.http import GitHubGraphQLError, GitHubHttp
 from morning_star_review.github.permissions import DISMISS_LEVELS, PermissionCache, can_dismiss
 from morning_star_review.github.publish import report_reason
@@ -158,6 +163,7 @@ def decide_skip(
     cfg: ResolvedConfig,
     prior: PriorState | None,
     trigger_allowed: bool = True,
+    has_thread_questions: bool = False,
 ) -> SkipReason | None:
     """DESIGN 9.4 order: superseded, closed, draft, already reviewed.
 
@@ -178,7 +184,8 @@ def decide_skip(
     if draft and not cfg.review_drafts:
         return "draft"
     if (
-        prior is not None
+        not has_thread_questions
+        and prior is not None
         and prior.head_sha == head_sha
         and prior.complete
         and prior.config_hash == cfg.config_hash
@@ -354,6 +361,7 @@ async def build_snapshot(
             log.warning("review threads unavailable: %s", exc)
             warnings.append("review threads could not be read; earlier findings kept as recorded")
     commands = Commands()
+    thread_questions: list[ThreadQuestion] = []
     if prior is not None and gh.has_token:
         # Commands only act on the findings of an earlier review.
         commands = await collect_commands(
@@ -363,6 +371,19 @@ async def build_snapshot(
             author_may_dismiss=cfg.author_may_dismiss,
             permission=perms.get,
         )
+        if ctx.bot_login and any(f.comment_id is not None for f in prior.findings):
+            try:
+                review_comments = await gh.paginate(f"{base}/pulls/{number}/comments")
+                thread_questions = await collect_thread_questions(
+                    review_comments,
+                    bot_login=ctx.bot_login,
+                    pr_author=pr_author,
+                    author_may_dismiss=cfg.author_may_dismiss,
+                    prior_findings=prior.findings,
+                    permission=perms.get,
+                )
+            except MsreviewError as exc:
+                log.warning("review comments unavailable for thread Q&A: %s", exc)
 
     compare_from_prior: CompareStatus | None = None
     merges = False
@@ -386,6 +407,7 @@ async def build_snapshot(
         cfg=cfg,
         prior=prior,
         trigger_allowed=trigger_allowed,
+        has_thread_questions=bool(thread_questions),
     )
     reason = _cannot_post_reason(req, ctx)
     return PrSnapshot(
@@ -423,4 +445,5 @@ async def build_snapshot(
         run_dir=str(run_dir),
         dismiss_commands=commands.dismissals,
         ignored_commands=[n[:500] for n in commands.ignored][:20],
+        thread_questions=thread_questions,
     )

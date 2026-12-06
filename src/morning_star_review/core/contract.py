@@ -36,6 +36,8 @@ FindingState = Literal["open", "fixed", "dismissed", "summary_only"]
 VerifyStatus = Literal["confirmed", "refuted", "uncertain"]
 PresetName = Literal["best", "balanced", "single", "fast", "mistral"]
 Role = Literal["explorer", "verifier", "formatter"]
+ExplorerLens = Literal["general", "correctness", "security", "reliability"]
+ThreadVerdict = Literal["upheld", "dismissed", "uncertain"]
 ExhaustReason = Literal["tool_calls", "deadline", "context", "cost", "iterations", "length"]
 # Budgets that a run override, the operator or a trusted repository file can set.
 BudgetName = Literal[
@@ -46,11 +48,21 @@ BudgetName = Literal[
     "verifier_max_tool_calls",
     "verifier_minutes",
 ]
-AgentPhase = Literal["explore", "format", "verify"]
+AgentPhase = Literal["explore", "format", "verify", "qa"]
 CompareStatus = Literal["ahead", "diverged", "behind", "identical", "unknown"]
 Stage = Literal[
-    "fetch_pr", "prepare", "explore", "structure", "merge", "verify", "finalize", "publish"
+    "fetch_pr",
+    "prepare",
+    "explore",
+    "structure",
+    "merge",
+    "verify",
+    "thread_qa",
+    "finalize",
+    "publish",
 ]
+
+DEFAULT_ENSEMBLE_LENSES: tuple[ExplorerLens, ...] = ("correctness", "security", "reliability")
 
 SEVERITY_ORDER: dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 """Lower rank = more severe. Use with ``severity_at_least``."""
@@ -141,6 +153,7 @@ class RunOverrides(Contract):
     verifier_effort: Effort | None = None
     verifier_max_tool_calls: int | None = Field(default=None, ge=1, le=200)
     verifier_minutes: int | None = Field(default=None, ge=1, le=25)
+    lenses: bool | None = None
 
 
 class ReviewRequest(Contract):
@@ -168,10 +181,11 @@ class ReviewRequest(Contract):
 
 
 class ModelRole(Contract):
-    """One agent role assignment: a model id and the reasoning effort to send."""
+    """One agent role assignment: a model id, reasoning effort, and optional explorer lens."""
 
     model: str = Field(min_length=1, max_length=100)
     effort: Effort = "default"
+    lens: ExplorerLens | None = None
 
 
 class ResolvedRoles(Contract):
@@ -183,6 +197,7 @@ class ResolvedRoles(Contract):
     formatter_effort: Effort
     extra_explorers: list[ModelRole] = Field(default_factory=list, max_length=4)
     verifier: ModelRole | None = None
+    explorer_lens: ExplorerLens | None = None
 
     @model_validator(mode="after")
     def _unique_explorers(self) -> ResolvedRoles:
@@ -195,7 +210,9 @@ class ResolvedRoles(Contract):
     @property
     def explorers(self) -> list[ModelRole]:
         """All explorers, primary first."""
-        primary = ModelRole(model=self.explorer_model, effort=self.explorer_effort)
+        primary = ModelRole(
+            model=self.explorer_model, effort=self.explorer_effort, lens=self.explorer_lens
+        )
         return [primary, *self.extra_explorers]
 
     @property
@@ -399,6 +416,35 @@ class DismissCommand(Contract):
     remember: str | None = Field(default=None, max_length=300)
 
 
+class ThreadQuestion(Contract):
+    """An unanswered follow-up question in a bot inline review thread."""
+
+    finding_id: str = Field(pattern=r"^f[0-9a-f]{6,32}$")
+    comment_id: int = Field(ge=1)
+    reply_to_id: int = Field(ge=1)
+    thread_id: str | None = Field(default=None, max_length=200)
+    by: str = Field(min_length=1, max_length=100)
+    can_dismiss: bool = False
+    question: str = Field(min_length=1, max_length=1000)
+    path: str = Field(max_length=500)
+    line: int | None = None
+    finding_title: str = Field(default="", max_length=160)
+    finding_body: str = Field(default="", max_length=1500)
+
+
+class ThreadAnswer(Contract):
+    """Verifier's in-thread answer (and optional auto-dismissal) for one ``ThreadQuestion``."""
+
+    finding_id: str = Field(pattern=r"^f[0-9a-f]{6,32}$")
+    question_comment_id: int = Field(ge=1)
+    reply_to_id: int = Field(ge=1)
+    thread_id: str | None = Field(default=None, max_length=200)
+    verdict: ThreadVerdict
+    answer: str = Field(min_length=1, max_length=4000)
+    dismiss_reason: str | None = Field(default=None, max_length=200)
+    auto_dismissed: bool = False
+
+
 class PrSnapshot(Sealed):
     """Output of ``fetch_pr``."""
 
@@ -438,6 +484,7 @@ class PrSnapshot(Sealed):
     # and why the others were ignored.
     dismiss_commands: list[DismissCommand] = Field(default_factory=list, max_length=100)
     ignored_commands: list[Message] = Field(default_factory=list, max_length=20)
+    thread_questions: list[ThreadQuestion] = Field(default_factory=list, max_length=10)
 
     @property
     def full_name(self) -> str:
@@ -764,6 +811,7 @@ class AgentJob(Contract):
     run_limits: RunLimits | None = None
     # Absolute path of the run's shared per-model cooldown file (runclock.cooldown_path).
     cooldown_path: str | None = None
+    lens: ExplorerLens | None = None
 
 
 class AgentRunResult(Contract):
@@ -860,6 +908,7 @@ class FinalReview(Sealed):
     # blocking severity (``blocking`` counts those that are).
     ready: bool = False
     blocking: int = Field(default=0, ge=0)
+    thread_answers: list[ThreadAnswer] = Field(default_factory=list, max_length=10)
 
 
 class ReviewOutcome(Contract):
@@ -960,6 +1009,17 @@ class VerifyInput(Contract):
     merge: MergeResult
 
 
+class ThreadQaInput(Contract):
+    req: ReviewRequest
+    snap: PrSnapshot
+    prep: Prepared
+
+
+class ThreadQaResult(Sealed):
+    answers: list[ThreadAnswer] = Field(default_factory=list, max_length=10)
+    usage: Usage | None = None
+
+
 SealRef = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -983,6 +1043,7 @@ class FinalizeInput(Contract):
     draft_seals: list[SealRef] = Field(default_factory=list, max_length=5)
     merge: MergeResult | None = None
     verify: VerifyResult | None = None
+    thread_qa: ThreadQaResult | None = None
 
 
 class PublishInput(Contract):

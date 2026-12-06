@@ -98,7 +98,7 @@ def load_job(job_dir: str | Path, phase: str) -> tuple[AgentJob, JobFiles]:
         result=_resolve(root, job.result_path),
         partial_notes=_resolve(root, job.partial_notes_path),
     )
-    if phase in ("explore", "verify") and not Path(job.repo_dir).is_dir():
+    if phase in ("explore", "verify", "qa") and not Path(job.repo_dir).is_dir():
         raise InvalidJob("repo_dir is not a directory")
     return job, files
 

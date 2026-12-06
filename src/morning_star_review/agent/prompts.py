@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal
 
-from morning_star_review.core.contract import Candidate
+from morning_star_review.core.contract import Candidate, ExplorerLens, ThreadQuestion
 from morning_star_review.core.notes import GRAMMAR_HELP, VERDICT_GRAMMAR_HELP
 
 __all__ = [
@@ -28,8 +28,10 @@ __all__ = [
     "formatter_dropped",
     "formatter_message",
     "render_candidate",
+    "render_thread_qa_prompt",
     "render_verify_prompt",
     "rescue_verify",
+    "thread_qa_instructions",
     "verifier_instructions",
     "verify_missing_message",
 ]
@@ -130,16 +132,54 @@ for them. If a <remembered_rules> block is present, follow those maintainer-reco
 dismissal rules so you do not repeat previously rejected false-positive patterns."""
 
 
-def explorer_instructions(variant: Literal["full", "incremental"], max_tool_calls: int) -> str:
-    """System prompt of the explorer."""
+_LENS_FOCUS: dict[ExplorerLens, str] = {
+    "correctness": (
+        "Review lens — correctness & contracts\n"
+        "Spend your primary investigation budget on logic correctness, off-by-one and "
+        "boundary conditions, null/empty/zero handling, state invariants, and cross-file "
+        "caller/callee contract mismatches (argument order, count, types, units, return "
+        "values). Still report clear high/critical security or reliability defects if you "
+        "encounter them directly."
+    ),
+    "security": (
+        "Review lens — security, auth & data flow\n"
+        "Spend your primary investigation budget on authentication and authorization "
+        "checks, tenant/scope isolation, injection (SQL, shell, path, template, XSS), "
+        "SSRF/open redirects, untrusted input validation, unsafe deserialization, and "
+        "secret/PII leakage. Still report clear high/critical correctness or reliability "
+        "defects if you encounter them directly."
+    ),
+    "reliability": (
+        "Review lens — reliability, resources & concurrency\n"
+        "Spend your primary investigation budget on unhandled error paths, crash risks, "
+        "resource/file/connection leaks, concurrency races and deadlocks, missing timeouts "
+        "or bounds (unbounded loops, memory growth, retries), and partial-failure cleanup. "
+        "Still report clear high/critical correctness or security defects if you encounter "
+        "them directly."
+    ),
+    "general": "",
+}
+
+
+def explorer_instructions(
+    variant: Literal["full", "incremental"],
+    max_tool_calls: int,
+    *,
+    lens: ExplorerLens | None = None,
+) -> str:
+    """System prompt of the explorer, optionally focused by an ensemble lens."""
     priors = _PRIORS_INCREMENTAL if variant == "incremental" else _PRIORS_FULL
-    return _EXPLORER.format(
+    base = _EXPLORER.format(
         tools=_TOOLS,
         untrusted=_UNTRUSTED,
         priors=f"{priors}\n\n{_DISMISSED}",
         max_tool_calls=max_tool_calls,
         grammar=GRAMMAR_HELP.rstrip(),
     )
+    focus = _LENS_FOCUS.get(lens, "") if lens is not None else ""
+    if focus:
+        return f"{base}\n{focus}\n"
+    return base
 
 
 RESCUE_EXPLORE = (
@@ -378,3 +418,64 @@ def render_verify_prompt(
         f"Budget: about {max_tool_calls} tool calls."
     )
     return "\n\n".join(parts) + "\n"
+
+
+# ------------------------------------------------------------------------ thread Q&A
+
+_THREAD_QA = """\
+You are answering a developer's follow-up question on an inline code-review finding from
+an automated review of a GitHub pull request.
+
+{tools}
+
+How to answer
+1. Inspect the head code around the finding with read_repo_file (and search_repo /
+   read_base_file when relevant to check callers, invariants, or prior behavior).
+2. Answer the developer's question directly and concisely in plain Markdown, citing
+   concrete file paths and line numbers (for example ``path/to/file.py:42``) from the
+   code you actually read.
+3. Re-evaluate whether the original finding still holds in light of the code and the
+   developer's point:
+   - upheld: the code confirms the finding is still a real defect.
+   - dismissed: the code confirms the finding is a false positive or invalid claim.
+   - uncertain: the available code does not definitively settle it.
+
+{untrusted}
+
+Budget: about {max_tool_calls} tool calls.
+
+Output format
+Write your concise, cited Markdown reply first, then end with a single final line in one
+of these exact forms:
+DECISION: upheld
+DECISION: dismissed | <short reason why the finding is false>
+DECISION: uncertain
+"""
+
+
+def thread_qa_instructions(max_tool_calls: int = 12) -> str:
+    """System prompt for interactive inline-thread Q&A."""
+    return _THREAD_QA.format(
+        tools=_TOOLS,
+        untrusted=_UNTRUSTED,
+        max_tool_calls=max_tool_calls,
+    )
+
+
+def render_thread_qa_prompt(question: ThreadQuestion, *, boundary: str) -> str:
+    """User message for one inline-thread follow-up question."""
+    tag = f"untrusted-{boundary}"
+    where = f"{question.path}:{question.line}" if question.line is not None else question.path
+    original = (
+        f"finding_id: {question.finding_id}\n"
+        f"location: {where}\n"
+        f"title: {question.finding_title}\n"
+        f"original_comment:\n{question.finding_body}"
+    )
+    user_q = f"from: {question.by}\nquestion:\n{question.question}"
+    return (
+        f'<{tag} kind="original_finding">\n{_neutral(original)}\n</{tag}>\n\n'
+        f'<{tag} kind="thread_question">\n{_neutral(user_q)}\n</{tag}>\n\n'
+        "Inspect the code, answer the question with concrete path:line citations, and end "
+        "with your DECISION line.\n"
+    )

@@ -29,6 +29,7 @@ from morning_star_review.core.contract import (
     ReviewDraft,
     Role,
     Severity,
+    ThreadAnswer,
     Usage,
     VerifyResult,
     severity_at_least,
@@ -112,6 +113,7 @@ def collect_usage(
     explores: Sequence[ExploreResult],
     drafts: Sequence[ReviewDraft],
     verify: VerifyResult | None,
+    thread_qa_usage: Usage | None = None,
 ) -> dict[str, Usage]:
     """Usage per ``role:model`` (ADDENDUM D), summing repeated keys."""
     entries: list[tuple[Role, Usage]] = [("explorer", e.usage) for e in explores]
@@ -120,6 +122,8 @@ def collect_usage(
         entries.append(("verifier", verify.usage))
         if verify.formatter_usage is not None:
             entries.append(("formatter", verify.formatter_usage))
+    if thread_qa_usage is not None:
+        entries.append(("verifier", thread_qa_usage))
     out: dict[str, Usage] = {}
     for role, u in entries:
         key = usage_key(role, u.model)
@@ -130,7 +134,10 @@ def collect_usage(
 def models_of(roles: ResolvedRoles) -> dict[str, Any]:
     """Models and efforts per role, for ``findings.json`` and ``run.json``."""
     return {
-        "explorers": [{"model": r.model, "effort": r.effort} for r in roles.explorers],
+        "explorers": [
+            {"model": r.model, "effort": r.effort, **({"lens": r.lens} if r.lens else {})}
+            for r in roles.explorers
+        ],
         "verifier": (
             {"model": roles.verifier.model, "effort": roles.verifier.effort}
             if roles.verifier
@@ -211,18 +218,50 @@ def _dismisser(p: PriorFinding) -> str | None:
     return p.dismissed_by or p.resolved_by
 
 
+def _qa_dismissals(
+    snap: PrSnapshot, answers: Sequence[ThreadAnswer]
+) -> tuple[list[DismissCommand], list[ThreadAnswer]]:
+    """Synthesize dismiss commands for thread Q&A answers that refuted a finding."""
+    questions = {q.comment_id: q for q in snap.thread_questions}
+    existing_ids = {c.id for c in snap.dismiss_commands}
+    extra: list[DismissCommand] = []
+    normalized: list[ThreadAnswer] = []
+    for ans in answers:
+        q = questions.get(ans.question_comment_id)
+        auto = ans.verdict == "dismissed" and (
+            q.can_dismiss if q is not None else ans.auto_dismissed
+        )
+        normalized.append(ans.model_copy(update={"auto_dismissed": auto}))
+        if auto and ans.finding_id not in existing_ids:
+            existing_ids.add(ans.finding_id)
+            by = q.by if q is not None else (snap.bot_login or "verifier")
+            extra.append(
+                DismissCommand(
+                    id=ans.finding_id,
+                    by=by[:100],
+                    reason=(ans.dismiss_reason or "refuted in thread Q&A")[:200],
+                    comment_id=ans.question_comment_id,
+                )
+            )
+    return [*snap.dismiss_commands, *extra], normalized
+
+
 def _closed_entries(
     snap: PrSnapshot,
     priors: Sequence[ResolvedPrior],
     repeats: Sequence[tuple[FinalFinding, PriorFinding]],
     head: HeadText,
+    dismiss_commands: Sequence[DismissCommand] | None = None,
 ) -> list[PriorFinding]:
     """The PR's record of closed findings: dismissed ones first, then fixed ones,
     each newest first, so the oldest fixed findings are dropped first when the state
     is full. Findings fixed in earlier reviews are kept as recorded."""
     prior = snap.prior
     recorded = {p.id: p for p in prior.findings} if prior else {}
-    commands: dict[str, DismissCommand] = {c.id: c for c in snap.dismiss_commands}
+    commands: dict[str, DismissCommand] = {
+        c.id: c
+        for c in (dismiss_commands if dismiss_commands is not None else snap.dismiss_commands)
+    }
     dismissed: list[PriorFinding] = []
     fixed: list[PriorFinding] = []
     earlier: list[PriorFinding] = []
@@ -291,6 +330,7 @@ def _state(
     repeats: Sequence[tuple[FinalFinding, PriorFinding]] = (),
     scope: str = "full",
     not_opened: Sequence[str] = (),
+    dismiss_commands: Sequence[DismissCommand] | None = None,
 ) -> PriorState:
     recorded = {p.id: p for p in snap.prior.findings} if snap.prior else {}
     items: list[PriorFinding] = []
@@ -301,7 +341,7 @@ def _state(
             continue
         items.append(_open_entry(f, recorded, head))
     listed = {i.id for i in items}
-    for entry in _closed_entries(snap, priors, repeats, head):
+    for entry in _closed_entries(snap, priors, repeats, head, dismiss_commands=dismiss_commands):
         if entry.id not in listed:
             listed.add(entry.id)
             items.append(entry)
@@ -405,6 +445,8 @@ def finalize(
     drafts: Sequence[ReviewDraft] = (),
     merge: MergeResult | None = None,
     verify: VerifyResult | None = None,
+    thread_answers: Sequence[ThreadAnswer] = (),
+    thread_qa_usage: Usage | None = None,
 ) -> FinalReview:
     """Anchor, reconcile, decide the verdict and render the review (unsealed).
 
@@ -418,6 +460,7 @@ def finalize(
     all_drafts = list(drafts) or ([draft] if draft is not None else [])
     cfg = snap.config
     pr_paths = {f.path for f in snap.files}
+    effective_commands, effective_answers = _qa_dismissals(snap, thread_answers)
 
     sources, refuted, verified = _sources(prep, all_drafts, merge, verify)
     priors = reconcile_priors(
@@ -428,7 +471,7 @@ def finalize(
         renamed_from=anchors.renamed_from,
         bot_login=snap.bot_login,
         existing_paths={f.path for f in snap.files if f.status != "removed"},
-        commands=snap.dismiss_commands,
+        commands=effective_commands,
         incremental_hunks=anchors.incremental_hunks,
     )
     built = build_findings(
@@ -475,8 +518,9 @@ def finalize(
         built.repeats,
         prep.scope,
         coverage.not_opened,
+        dismiss_commands=effective_commands,
     )
-    usage = collect_usage(all_explores, all_drafts, verify)
+    usage = collect_usage(all_explores, all_drafts, verify, thread_qa_usage=thread_qa_usage)
     cost = sum(u.cost_usd for u in usage.values())
     verify_counts: dict[str, int] = {}
     if verified:
@@ -537,4 +581,5 @@ def finalize(
         refuted=refuted[:60],
         ready=ready,
         blocking=blocking,
+        thread_answers=effective_answers[:10],
     )

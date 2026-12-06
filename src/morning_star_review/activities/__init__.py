@@ -19,6 +19,7 @@ from morning_star_review.activities import (
     publish,
     report_failure,
     structure,
+    thread_qa,
     verify,
 )
 
@@ -31,6 +32,7 @@ ACTIVITIES: tuple[Any, ...] = (
     structure.structure,
     merge.merge,
     verify.verify,
+    thread_qa.thread_qa,
     finalize.finalize,
     publish.publish,
     report_failure.report_failure,
