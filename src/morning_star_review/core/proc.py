@@ -69,6 +69,19 @@ _AGENT_TELEMETRY_OFF = {
     "OTEL_ENABLED": "false",
 }
 
+_AGENT_NETWORK_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+)
+
 # The mint child runs the user's key command (for example a password-manager CLI),
 # so it also receives the variables such tools commonly need. Nothing else.
 _MINT_PASS_NAMES = frozenset(
@@ -85,6 +98,10 @@ _MINT_PASS_NAMES = frozenset(
         "XDG_CACHE_HOME",
         "XDG_RUNTIME_DIR",
         "MSREVIEW_CONFIG",  # the mint child reads [app] from the same file as the driver
+        "GITHUB_API_URL",
+        "GITHUB_SERVER_URL",
+        "GITHUB_GRAPHQL_URL",
+        *_AGENT_NETWORK_VARS,
     }
 )
 _MINT_PASS_PREFIXES = ("BWS_", "OP_", "VAULT_", "MSREVIEW_APP_")
@@ -181,6 +198,10 @@ def child_env(
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["GIT_CONFIG_GLOBAL"] = os.devnull
         env["GIT_TERMINAL_PROMPT"] = "0"
+        for name in _AGENT_NETWORK_VARS:
+            inherited_net = src.get(name)
+            if inherited_net:
+                env[name] = inherited_net
         if not telemetry:
             env.update(_AGENT_TELEMETRY_OFF)
     elif base == "mint":

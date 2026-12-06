@@ -1132,3 +1132,38 @@ async def test_a_rate_limited_terminate_is_tried_again(tmp_path: Path) -> None:
     assert code == driver.EXIT_FAILED and "deadline" in (outcome.reason or "")
     assert [c[0] for c in p.calls].count("terminate") == 3
     assert p.terminated == [outcome.execution_id]
+
+
+async def test_ci_in_process_runs_locally_without_workflows_platform(tmp_path: Path) -> None:
+    ran: list[Any] = []
+
+    async def local_runner(req: Any) -> ReviewOutcome:
+        ran.append(req)
+        return ReviewOutcome.model_validate(
+            outcome_dict("msreview-ci-octo-org-widgets-pr7-latest-00000001")
+        )
+
+    class UnusedPlatform:
+        async def whoami(self) -> Whoami:
+            raise AssertionError("in_process CI mode must not contact Mistral Workflows")
+
+    cfg = make_cfg(
+        tmp_path,
+        mode="ci",
+        in_process=True,
+        out_dir=tmp_path / "out",
+    )
+    h = driver.Hooks(
+        platform=lambda _key: UnusedPlatform(),  # type: ignore[arg-type,return-value]
+        local_runner=local_runner,
+        timing=FAST,
+    )
+    outcome, code = await driver.run_review(
+        cfg,
+        driver.DriverSecrets(mistral_api_key=KEY, github_token="ghs_test"),
+        h,
+    )
+    assert code == driver.EXIT_OK
+    assert outcome.status == "posted"
+    assert len(ran) == 1
+    assert ran[0].pr_url == PR

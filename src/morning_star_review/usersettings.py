@@ -9,6 +9,7 @@ once; its output is kept in memory and never logged.
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -78,7 +79,8 @@ def default_agent_venv(env: Mapping[str, str] | None = None) -> Path:
 
 
 def default_agent_python(env: Mapping[str, str] | None = None) -> Path:
-    return default_agent_venv(env) / "bin" / "python"
+    del env
+    return Path(sys.executable)
 
 
 def _read_table(data: dict[str, Any], name: str) -> dict[str, Any]:

@@ -271,7 +271,8 @@ All inputs are strings. Boolean inputs accept `true`/`false` (also `1`/`0`, `yes
 | `suggestions` | `true` | Add validated suggestion blocks to inline comments |
 | `fail-on` | `never` | `never`, `findings`, `high` or `critical`: fail the step (exit code 3) when open findings reach this level. Possible issues (not confirmed) do not count |
 | `deadline-minutes` | `90` | Overall time limit in minutes (20 to 300). The run winds down 15 minutes before it and still posts what it has. With verification, the verifier may start until then, and the explorers stop earlier (25.5 minutes before it) so that it can. Keep the job's `timeout-minutes` about 20 above it (110 in the examples). See [operations.md](operations.md#rate-limits-and-the-time-limit) |
-| `telemetry` | `false` | Turn on the Workflows and Agents SDK telemetry (see [operations.md](operations.md#telemetry)) |
+| `local` | `false` | Set `"true"` to run the review in-process on the GitHub runner without connecting to Mistral Workflows or creating per-PR deployment records |
+| `telemetry` | `false` | Turn on the Workflows telemetry (see [operations.md](operations.md#telemetry)) |
 | `pr-url` | empty | The pull request to review. Empty means the PR that triggered the run (on `issue_comment`, the PR that was commented on) |
 | `expected-head-sha` | empty | Review only this head commit, and skip if the PR has moved on. Empty means the event's head SHA, when the run reviews the triggering PR |
 | `remove-label` | empty | A label to remove after the run (the publish step removes it). The fork template passes `msreview: safe-to-review` |

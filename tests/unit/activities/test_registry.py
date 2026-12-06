@@ -129,13 +129,15 @@ async def test_workflow_loads_in_the_workers_sandbox() -> None:
     Validation imports the workflow module inside the sandbox and builds an instance,
     so a non-passthrough import of I/O code (httpx, subprocess, ...) fails here.
     """
+    from mistralai.workflows.core.definition._workflow_preparation import prepare_workflows
     from mistralai.workflows.core.sandbox import get_sandbox_restrictions
     from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
     from temporalio.workflow import _Definition
 
-    defn = _Definition.must_from_class(CodeReviewWorkflow)
-    runner = SandboxedWorkflowRunner(restrictions=get_sandbox_restrictions())
-    runner.prepare_workflow(defn)
+    with prepare_workflows([CodeReviewWorkflow], replay_only=True) as prepared:
+        defn = _Definition.must_from_class(prepared[0])
+        runner = SandboxedWorkflowRunner(restrictions=get_sandbox_restrictions())
+        runner.prepare_workflow(defn)
 
 
 # ------------------------------------------------------------------------ guard first

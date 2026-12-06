@@ -49,7 +49,8 @@ class HttpAppApi:
     ) -> None:
         import httpx
 
-        from morning_star_review.github.http import API_BASE, USER_AGENT
+        from morning_star_review.core.naming import github_api_url
+        from morning_star_review.github.http import USER_AGENT
 
         self._client_id = client_id
         self._key = bytearray(private_key)
@@ -58,7 +59,7 @@ class HttpAppApi:
         self._app: AppIdentity | None = None
         self._installations: list[dict[str, Any]] | None = None
         self._http = httpx.Client(
-            base_url=base_url or API_BASE,
+            base_url=base_url or github_api_url(),
             timeout=20.0,
             follow_redirects=False,
             transport=transport,

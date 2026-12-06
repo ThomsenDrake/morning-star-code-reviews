@@ -226,7 +226,8 @@ def checkout(spec: CheckoutSpec, auth: GitAuth | None, heartbeat: Callable[[], N
     optional = [
         s for s in dict.fromkeys(_check_sha(s) for s in spec.optional_shas) if s not in required
     ]
-    env = git_auth_env(auth.token) if auth is not None else None
+    host = urlsplit(spec.clone_url).netloc or "github.com"
+    env = git_auth_env(auth.token, host=host) if auth is not None else None
     _prepare_dir(spec.repo_dir)
     heartbeat()
     missing = [s for s in required if not has_commit(spec.repo_dir, s)]

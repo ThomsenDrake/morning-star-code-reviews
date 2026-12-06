@@ -214,58 +214,144 @@ def read_json() -> ReadJson:
     return read
 
 
+class _CallStep:
+    def __init__(self, name: str, **arguments: Any) -> None:
+        self.name = name
+        self.arguments = arguments
+
+
+class _ReplyStep:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class _ScriptedModel:
+    """Pure-Python scripted CompletionBackend matching the old testing.ScriptedModel API."""
+
+    def __init__(self, steps: list[Any]) -> None:
+        self.steps = list(steps)
+        self.used = 0
+
+    async def complete(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        tool_schemas: list[dict[str, Any]] | None,
+        tool_choice: str | None,
+        reasoning_effort: str | None,
+        response_format: dict[str, Any] | None,
+        prompt_cache_key: str | None,
+        timeout_s: float,
+    ) -> Any:
+        del (
+            model,
+            messages,
+            tool_schemas,
+            tool_choice,
+            reasoning_effort,
+            response_format,
+            prompt_cache_key,
+            timeout_s,
+        )
+        from morning_star_review.agent import runtime
+
+        if self.used >= len(self.steps):
+            raise AssertionError(f"model call {self.used + 1} has no scripted step")
+        step = self.steps[self.used]
+        self.used += 1
+        return _step_to_reply(step, self.used, runtime)
+
+    def assert_consumed(self) -> None:
+        assert self.used == len(self.steps), f"used {self.used} of {len(self.steps)} steps"
+
+
+def _step_to_reply(
+    step: Any,
+    call_num: int,
+    runtime: Any,
+    *,
+    usage: Any = None,
+) -> Any:
+    effective_usage = usage if usage is not None else runtime.TokenUsage()
+    if isinstance(step, _CallStep | list):
+        calls = step if isinstance(step, list) else [step]
+        tc_list = tuple(
+            runtime.ToolCallRequest(
+                id=f"call_{call_num}_{i}",
+                name=c.name,
+                arguments=dict(c.arguments),
+                raw_arguments=json.dumps(c.arguments),
+            )
+            for i, c in enumerate(calls)
+        )
+        return runtime.LlmReply(
+            text="", tool_calls=tc_list, finish_reason="tool_call", usage=effective_usage
+        )
+    finish = "stop"
+    text = step.text if isinstance(step, _ReplyStep) else step[1]
+    if isinstance(step, tuple):
+        finish = step[0]
+    return runtime.LlmReply(text=text, tool_calls=(), finish_reason=finish, usage=effective_usage)
+
+
+class _TestingNamespace:
+    ScriptedModel = _ScriptedModel
+    ToolCallStep = _CallStep
+    ReplyStep = _ReplyStep
+
+    @staticmethod
+    def call(name: str, **arguments: Any) -> _CallStep:
+        return _CallStep(name, **arguments)
+
+    @staticmethod
+    def reply(text: str) -> _ReplyStep:
+        return _ReplyStep(text)
+
+
+testing = _TestingNamespace()
+
+
 def usage_model(steps: list[Any], *, tokens_in: int = 1000, tokens_out: int = 100) -> Any:
     """A ScriptedModel that reports token usage and can end a reply with ``length``.
 
     Steps are ``testing.call(...)``, a list of them (parallel calls in one reply),
     ``testing.reply(...)`` or ``("length", text)``.
     """
-    from mistralai.agents import testing
-    from mistralai.vibe.harness.core.protocol import TextContentBlock
-    from mistralai.vibe.harness.runtime.completion.models import (
-        CompletionUsage,
-        ModelAssistantContentDelta,
-        ModelCompletionFinished,
-        ModelToolCallArgumentsDelta,
-        ModelToolCallStartedDelta,
-    )
 
-    class UsageModel(testing.ScriptedModel):
-        def __init__(self) -> None:
-            super().__init__([])
-            self.steps = list(steps)
-            self.used = 0
+    class UsageModel(_ScriptedModel):
+        async def complete(
+            self,
+            *,
+            model: str,
+            messages: list[dict[str, Any]],
+            tool_schemas: list[dict[str, Any]] | None,
+            tool_choice: str | None,
+            reasoning_effort: str | None,
+            response_format: dict[str, Any] | None,
+            prompt_cache_key: str | None,
+            timeout_s: float,
+        ) -> Any:
+            del (
+                model,
+                messages,
+                tool_schemas,
+                tool_choice,
+                reasoning_effort,
+                response_format,
+                prompt_cache_key,
+                timeout_s,
+            )
+            from morning_star_review.agent import runtime
 
-        def __deepcopy__(self, memo: dict[int, object]) -> UsageModel:
-            memo[id(self)] = self
-            return self
-
-        async def complete(self, request: Any) -> Any:
             if self.used >= len(self.steps):
                 raise AssertionError(f"model call {self.used + 1} has no scripted step")
             step = self.steps[self.used]
             self.used += 1
-            usage = CompletionUsage(input_tokens=tokens_in, output_tokens=tokens_out)
-            if isinstance(step, testing.ToolCallStep | list):
-                # A list of tool calls is one reply with parallel calls.
-                calls = step if isinstance(step, list) else [step]
-                for i, c in enumerate(calls):
-                    call_id = f"call_{request.action_id}_{i}"
-                    yield ModelToolCallStartedDelta(call_id=call_id, name=c.name)
-                    yield ModelToolCallArgumentsDelta(call_id=call_id, json=json.dumps(c.arguments))
-                yield ModelCompletionFinished(finish_reason="tool_call", usage=usage)
-                return
-            finish = "stop"
-            text = step.text if isinstance(step, testing.ReplyStep) else step[1]
-            if isinstance(step, tuple):
-                finish = step[0]
-            yield ModelAssistantContentDelta(content=[TextContentBlock(text=text)])
-            yield ModelCompletionFinished(finish_reason=finish, usage=usage)
+            usage = runtime.TokenUsage(input_tokens=tokens_in, output_tokens=tokens_out)
+            return _step_to_reply(step, self.used, runtime, usage=usage)
 
-        def assert_consumed(self) -> None:
-            assert self.used == len(self.steps), f"used {self.used} of {len(self.steps)} steps"
-
-    return UsageModel()
+    return UsageModel(steps)
 
 
 NOTES_ONE = """FINDING
@@ -290,39 +376,21 @@ REVIEW COMPLETE
 # ------------------------------------------------------------------ failing models, fake time
 
 FAILURES = {
-    # step: (failure kind, HTTP status, details reason, retryable) -> the SDK's error code
-    "429": ("provider", 429, "rate_limited", True),  # completion_rate_limited
-    "capacity": ("provider", 429, "service_tier_capacity_exceeded", True),  # unavailable
-    "503": ("provider", 503, "unavailable", True),  # completion_unavailable
-    "400": ("provider", 400, "invalid_request_error", False),  # completion_rejected
-    "lost": ("incomplete", None, None, True),  # completion_failed (a lost stream)
+    "429": ("completion_rate_limited", "Rate limit exceeded", True),
+    "capacity": ("completion_unavailable", "Rate limit exceeded", True),
+    "503": ("completion_unavailable", "failure 503", True),
+    "400": ("completion_rejected", "Invalid model", False),
+    "lost": ("completion_failed", "failure lost", True),
 }
 
 
 def failure(code: str, extra: dict[str, Any] | None = None) -> Any:
-    """The SDK exception a provider call raises for the failing step ``code``."""
-    from mistralai.vibe.harness.runtime.completion.models import (
-        CompletionError,
-        CompletionFailure,
-    )
+    """The runtime CompletionError for the failing step ``code``."""
+    from morning_star_review.agent import ratelimit, runtime
 
-    kind, status, reason, retryable = FAILURES[code]
-    details: dict[str, Any] = {}
-    if status is not None:
-        details = {"reason": reason, "status_code": status}
-    details.update(extra or {})
-    message = "Rate limit exceeded" if status == 429 else f"failure {code}"
-    if code == "400":
-        message = "Invalid model"
-    return CompletionError(
-        CompletionFailure(
-            kind=kind,  # type: ignore[arg-type]
-            retryable=retryable,
-            status_code=status,
-            message=message,
-            details=details or None,
-        )
-    )
+    err_code, message, retryable = FAILURES[code]
+    retry_after = ratelimit.retry_after_of(extra) if extra else None
+    return runtime.CompletionError(err_code, message, retryable=retryable, retry_after=retry_after)
 
 
 def flaky_model(steps: list[Any], clock: Callable[[], float] | None = None) -> Any:
@@ -332,38 +400,48 @@ def flaky_model(steps: list[Any], clock: Callable[[], float] | None = None) -> A
     ``("429", {"retry_after_seconds": 200})``. ``requests`` keeps the last user message
     of every model call; ``times`` the ``clock`` value at every call (when given).
     """
-    from mistralai.agents import testing
 
-    class FlakyModel(testing.ScriptedModel):
+    class FlakyModel(_ScriptedModel):
         def __init__(self) -> None:
-            super().__init__([])
-            self.steps = list(steps)
-            self.used = 0
+            super().__init__(steps)
             self.requests: list[str] = []
             self.times: list[float] = []
 
-        def __deepcopy__(self, memo: dict[int, object]) -> FlakyModel:
-            memo[id(self)] = self
-            return self
+        async def complete(
+            self,
+            *,
+            model: str,
+            messages: list[dict[str, Any]],
+            tool_schemas: list[dict[str, Any]] | None,
+            tool_choice: str | None,
+            reasoning_effort: str | None,
+            response_format: dict[str, Any] | None,
+            prompt_cache_key: str | None,
+            timeout_s: float,
+        ) -> Any:
+            del (
+                model,
+                tool_schemas,
+                tool_choice,
+                reasoning_effort,
+                response_format,
+                prompt_cache_key,
+                timeout_s,
+            )
+            from morning_star_review.agent import runtime
 
-        async def complete(self, request: Any) -> Any:
             assert self.used < len(self.steps), f"model call {self.used + 1} has no step"
             step = self.steps[self.used]
             self.used += 1
-            users = [m for m in request.messages if getattr(m, "role", "") == "user"]
-            self.requests.append(str(users[-1].content) if users else "")
+            users = [m for m in messages if m.get("role") == "user"]
+            self.requests.append(str(users[-1].get("content", "")) if users else "")
             if clock is not None:
                 self.times.append(clock())
             if isinstance(step, str):
                 raise failure(step)
             if isinstance(step, tuple):
                 raise failure(step[0], step[1])
-            inner = testing.ScriptedModel([step])
-            async for item in inner.complete(request):
-                yield item
-
-        def assert_consumed(self) -> None:
-            assert self.used == len(self.steps), f"used {self.used} of {len(self.steps)} steps"
+            return _step_to_reply(step, self.used, runtime)
 
     return FlakyModel()
 

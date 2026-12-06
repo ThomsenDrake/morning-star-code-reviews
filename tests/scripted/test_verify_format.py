@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import json
 
-from mistralai.agents import testing
-
 from morning_star_review.agent import runner
 from morning_star_review.core.contract import FormatterDraft, VerifyDraft
 from morning_star_review.core.notes import parse_verdicts
 
-from .conftest import JobKit, ReadJson, candidate
+from .conftest import JobKit, ReadJson, candidate, testing
 
 V1 = """VERDICT c1
 status: confirmed

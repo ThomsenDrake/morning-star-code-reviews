@@ -42,7 +42,6 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal
 
-import mistralai.agents as agents
 from pydantic import BaseModel, ConfigDict, Field
 
 from morning_star_review.agent import ratelimit
@@ -645,42 +644,43 @@ async def wait_for_cooldown(m: Meter) -> float:
     return waited
 
 
-class BudgetHook(agents.Hook):
+class BudgetHook:
     """Enforces the job's budgets through the module-level ``METER`` (no fields: no state)."""
 
-    async def pre_tool_call(self, ctx: Any, call: Any) -> Any:
+    async def pre_tool_call(self, tool_name: str, arguments: Any = None) -> str | None:
         reason = meter().tool_gate()
         if reason is not None:
-            log(f"tool {call.tool_name} skipped ({reason})")
-            return agents.skip(TOOLS_CLOSED)
-        log(f"tool {call.tool_name} {_short_args(call.arguments)}")
+            log(f"tool {tool_name} skipped ({reason})")
+            return TOOLS_CLOSED
+        log(f"tool {tool_name} {_short_args(arguments)}")
         return None
 
-    async def pre_llm_call(self, ctx: Any, invocation: Any) -> Any:
+    async def pre_llm_call(self, ctx: Any = None, invocation: Any = None) -> str | None:
+        del ctx, invocation
         m = meter()
         await wait_for_cooldown(m)  # the run's shared rate-limit cooldown first
         reason = m.llm_gate()
         if reason is not None:
             log(f"model call refused ({reason})")
-            return agents.skip(reason)
+            return reason
         return None
 
-    async def post_llm_call(self, ctx: Any, invocation: Any) -> Any:
+    async def post_llm_call(self, reply: Any) -> None:
         m = meter()
-        calls_chars = sum(len(str(c.arguments)) + len(c.name) for c in invocation.tool_calls)
+        calls = getattr(reply, "tool_calls", ()) or ()
+        calls_chars = sum(len(str(c.arguments)) + len(c.name) for c in calls)
         m.record_llm_reply(
-            usage=invocation.usage,
-            finish_reason=str(invocation.finish_reason),
-            text=invocation.text or "",
-            extra_chars=calls_chars + len(invocation.reasoning or ""),
+            usage=reply.usage,
+            finish_reason=str(reply.finish_reason),
+            text=reply.text or "",
+            extra_chars=calls_chars + len(reply.reasoning or ""),
         )
-        u = invocation.usage
+        u = reply.usage
         log(
-            f"model call {m.state.llm_calls}: finish={invocation.finish_reason} "
+            f"model call {m.state.llm_calls}: finish={reply.finish_reason} "
             f"in={getattr(u, 'input_tokens', '?')} out={getattr(u, 'output_tokens', '?')} "
-            f"tools={len(invocation.tool_calls)} cost=${m.state.cost_usd:.4f}"
+            f"tools={len(calls)} cost=${m.state.cost_usd:.4f}"
         )
-        return None
 
 
 def _short_args(arguments: Any) -> str:

@@ -174,6 +174,7 @@ class DriverConfig:
     refresh: bool = False
     trigger_command: Literal["review", "full"] | None = None
     trigger_author: str | None = None
+    in_process: bool = False
 
 
 @dataclass
@@ -711,11 +712,9 @@ async def _default_worker() -> None:
 
 
 async def _default_local_runner(req: ReviewRequest) -> Any:
-    from mistralai import workflows
+    from morning_star_review.workflow import run_review_workflow
 
-    from morning_star_review.workflow import CodeReviewWorkflow
-
-    return await workflows.execute_workflow(CodeReviewWorkflow, params=req)
+    return await run_review_workflow(req)
 
 
 def _configure_workflows_sdk(deployment: str | None, api_key: str, *, local: bool) -> None:
@@ -1591,8 +1590,9 @@ async def _run_review(
     code: int
     try:
         try:
-            if cfg.mode == "local":
-                outcome = await run.run_local()
+            if cfg.mode == "local" or cfg.in_process:
+                early = await run.early_skip() if cfg.in_process else None
+                outcome = early if early is not None else await run.run_local()
             else:
                 outcome = await run.run_on_worker()
             code = exit_code_for(outcome, cfg.fail_on)

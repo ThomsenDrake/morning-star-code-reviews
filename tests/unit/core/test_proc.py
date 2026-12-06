@@ -85,6 +85,30 @@ def test_agent_env_allowlist_and_telemetry_switch() -> None:
     assert (on["HOME"], on["TMPDIR"]) == ("/h", "/t")
 
 
+def test_agent_and_mint_env_forward_network_and_ghes_vars() -> None:
+    src = {
+        **POISON,
+        "HTTPS_PROXY": "http://proxy.corp:8080",
+        "NO_PROXY": "localhost,127.0.0.1",
+        "SSL_CERT_FILE": "/etc/ssl/corp.pem",
+        "GITHUB_API_URL": "https://ghe.corp.example/api/v3",
+        "GITHUB_SERVER_URL": "https://ghe.corp.example",
+        "GITHUB_GRAPHQL_URL": "https://ghe.corp.example/api/graphql",
+    }
+    agent = child_env("agent", source=src, MISTRAL_API_KEY="agent-key-0000000000")
+    assert agent["HTTPS_PROXY"] == "http://proxy.corp:8080"
+    assert agent["NO_PROXY"] == "localhost,127.0.0.1"
+    assert agent["SSL_CERT_FILE"] == "/etc/ssl/corp.pem"
+    assert "GITHUB_API_URL" not in agent
+
+    mint = child_env("mint", source=src)
+    assert mint["HTTPS_PROXY"] == "http://proxy.corp:8080"
+    assert mint["SSL_CERT_FILE"] == "/etc/ssl/corp.pem"
+    assert mint["GITHUB_API_URL"] == "https://ghe.corp.example/api/v3"
+    assert mint["GITHUB_SERVER_URL"] == "https://ghe.corp.example"
+    assert mint["GITHUB_GRAPHQL_URL"] == "https://ghe.corp.example/api/graphql"
+
+
 @pytest.mark.parametrize("name", sorted(ENDPOINT_REDIRECT_VARS))
 def test_agent_env_refuses_endpoint_redirects(name: str) -> None:
     with pytest.raises(ValueError, match="must not be forwarded"):

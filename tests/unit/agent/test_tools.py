@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from mistralai import agents
 
 from morning_star_review.agent import hooks, tools
 
@@ -13,7 +12,7 @@ from .conftest import Repo, budgets
 
 
 def _err(fn: object, *args: object, **kwargs: object) -> str:
-    with pytest.raises(agents.ToolError) as info:
+    with pytest.raises(tools.ToolError) as info:
         fn(*args, **kwargs)  # type: ignore[operator]
     return info.value.message
 

@@ -81,7 +81,23 @@ def clone_url(snap: PrSnapshot) -> str:
     """The base repository: fork heads are reachable there through ``refs/pull/<n>/head``."""
     if _test_clone_url is not None:
         return _test_clone_url(snap)
-    return f"https://github.com/{snap.owner}/{snap.repo}.git"
+    from urllib.parse import urlsplit
+
+    from morning_star_review.core.naming import github_host, github_server_url
+
+    base = github_server_url()
+    parts = urlsplit(snap.html_url)
+    allowed = {"github.com", "www.github.com", github_host()}
+    if (
+        parts.scheme in ("http", "https")
+        and parts.hostname
+        and parts.hostname.lower() in allowed
+        and parts.username is None
+        and parts.password is None
+        and "@" not in parts.netloc
+    ):
+        base = f"{parts.scheme}://{parts.netloc}"
+    return f"{base}/{snap.owner}/{snap.repo}.git"
 
 
 @dataclass
