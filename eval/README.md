@@ -8,12 +8,13 @@ scripts that open the test PRs and score `msreview review --json` outputs.
 eval/
   fixtures/ledger/      base project: a tiny ledger service (stdlib only) and its tests
   fixtures/changes/     patches applied on top of the base, one or more per case
-  cases/*.yaml          answer keys and PR definitions
+  cases/*.yaml          answer keys and PR definitions (E1-E6)
+  benchmark/suite.yaml  30-case multi-language open PR benchmark (20 bug + 10 clean/FP-trap cases)
   results/              rendered tables (committed; no repository names, no secrets)
 scripts/
   make_test_prs.py      pushes the base and case branches and opens the PRs
-  eval.py               runs the CLI per config x case x run and renders the table
-  msreview_eval/        shared code: case schema, builder, E6 generator, scoring, tables
+  eval.py               runs the CLI (`run`, `score`, `benchmark`) and renders the tables
+  msreview_eval/        shared code: case schema, benchmark suite, builder, E6 generator, scoring, tables
 ```
 
 ## Cases
@@ -129,3 +130,21 @@ cd /tmp/ledger-cases && git checkout msreview-eval/e1-planted
 
 Then update the line numbers in the answer key and run
 `python -m pytest tests/unit/eval`.
+
+## Offline 30-case multi-language benchmark (`eval/benchmark/suite.yaml`)
+
+`eval/benchmark/suite.yaml` expands coverage across Python, TypeScript, Go, Rust,
+Java, C, and C++ with 20 bug-introducing PRs (each paired with a verified fix commit)
+and 10 clean / false-positive-trap PRs (`max_fp_medium: 0`). Run it locally without
+creating GitHub PRs:
+
+```bash
+python scripts/eval.py benchmark \
+    --presets best,balanced,mistral,single,fast \
+    --out eval/results/benchmark.md
+```
+
+The rendered report includes a **Benchmark metrics** table reporting precision,
+recall, clean false-positive rate (FPR), verifier refutation rate, cache-adjusted
+cost, list cost, and p50/p95 latency per preset.
+

@@ -107,7 +107,16 @@ on the PR:
 ```text
 /msreview dismiss f0123456789ab the caller validates this
 /msreview dismiss f0123456789ab f00000000000b intended
+/msreview dismiss f0123456789ab --remember allow inclusive end slice in pagination
 ```
+
+Adding `--remember <rule>` records the rule in the PR's state so later reviews on the PR
+follow it and displays a ready-to-paste `.morning-star-review.yml` snippet in the summary.
+
+You can also reply directly to any inline bot review thread with `/msreview ask <question>`
+or by mentioning `@<your-app>` to ask the verifier to re-check the code, cite concrete
+`path:line` evidence, and automatically dismiss the finding if the discussion proves it
+false.
 
 The command works for every finding, also the ones without an inline thread, and it
 takes effect within a minute: the comment starts a short run that updates the summary,
