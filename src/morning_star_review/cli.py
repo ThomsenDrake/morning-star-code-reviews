@@ -842,7 +842,10 @@ def cmd_diff(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> 
     if args.format == "agent":
         print(json.dumps(local_diff.agent_payload(result), ensure_ascii=False))
     else:
-        print(local_diff.format_markdown(result), end="")
+        from morning_star_review.core.sanitize import without_controls
+
+        text = without_controls(local_diff.format_markdown(result))
+        print(text, end="" if text.endswith("\n") else "\n")
     return int(code)
 
 

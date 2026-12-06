@@ -255,6 +255,22 @@ async def test_run_local_diff_staged_reads_index_not_unstaged_worktree(tmp_path:
     assert "safe" in (repo / "app.py").read_text()
 
 
+def test_prepare_repo_dir_isolates_worktree_from_live_repo(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "app.py").write_text("def greet(name: str) -> str:\n    return f'edited {name}'\n")
+    (repo / "added.py").write_text("X = 1\n")
+    spec = local_diff.resolve_local_diff(repo)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    isolated = Path(local_diff._prepare_repo_dir(spec, run_dir))
+    assert isolated.resolve() != repo.resolve()
+    assert isolated.is_relative_to(run_dir)
+    assert "edited" in (isolated / "app.py").read_text()
+    assert (isolated / "added.py").read_text() == "X = 1\n"
+    (repo / "app.py").write_text("MUTATED AFTER SNAPSHOT\n")
+    assert "edited" in (isolated / "app.py").read_text()
+
+
 def test_cli_diff_agent_format_and_usage_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:

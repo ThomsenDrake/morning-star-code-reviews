@@ -226,9 +226,16 @@ class GitHubHttp:
         """
         self._token = token
         self._wait_until = wait_until_epoch if wait_until_epoch is not None else _run_wait_until()
-        resolved_base = github_api_url() if base_url is None else base_url
+        if base_url is not None:
+            resolved_base = base_url
+        elif transport is None and _test_transport is not None:
+            resolved_base = API_BASE
+        else:
+            resolved_base = github_api_url()
         self._base = resolved_base.rstrip("/")
-        self._graphql_url = github_graphql_url(None if base_url is None else self._base)
+        self._graphql_url = github_graphql_url(
+            None if (base_url is None and _test_transport is None) else self._base
+        )
         self._host = urlsplit(self._base).netloc
         self._scheme = urlsplit(self._base).scheme
         self._sleep: Sleep = sleep or asyncio.sleep

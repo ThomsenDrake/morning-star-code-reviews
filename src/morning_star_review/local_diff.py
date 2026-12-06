@@ -22,6 +22,7 @@ from morning_star_review.activities import finalize as _finalize
 from morning_star_review.activities import merge as _merge
 from morning_star_review.activities.common import (
     RELATED_JSON,
+    mark_started,
     progress,
     write_changed_files,
 )
@@ -54,6 +55,7 @@ from morning_star_review.core.errors import MsreviewError, MsreviewGitError
 from morning_star_review.core.jsonio import write_json_atomic, write_model, write_text_atomic
 from morning_star_review.core.proc import run_git
 from morning_star_review.core.runctx import RunContext, clear_run_context, set_run_context
+from morning_star_review.core.sanitize import without_controls
 from morning_star_review.core.seal import request_digest, seal
 from morning_star_review.diff import prepass, related
 from morning_star_review.diff.anchors import build_anchor_map
@@ -343,10 +345,32 @@ def resolve_local_diff(
     )
 
 
+def _overlay_worktree_files(spec: LocalDiffSpec, checkout_dir: Path) -> None:
+    root_real = spec.repo_root.resolve()
+    checkout_real = checkout_dir.resolve()
+    for f in spec.files:
+        if f.previous_path and f.previous_path != f.path:
+            prev_dst = (checkout_dir / f.previous_path).resolve()
+            if prev_dst.is_relative_to(checkout_real) and prev_dst.exists():
+                prev_dst.unlink(missing_ok=True)
+        dst = (checkout_dir / f.path).resolve()
+        if not dst.is_relative_to(checkout_real):
+            continue
+        if f.status == "removed":
+            dst.unlink(missing_ok=True)
+            continue
+        src = spec.repo_root / f.path
+        if src.is_symlink() or not src.is_file():
+            continue
+        src_real = src.resolve()
+        if not src_real.is_relative_to(root_real):
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src_real, dst)
+
+
 def _prepare_repo_dir(spec: LocalDiffSpec, run_dir: Path) -> str:
-    """Return a read-only checkout directory matching ``spec.mode``."""
-    if spec.mode == "worktree":
-        return str(spec.repo_root)
+    """Return an isolated checkout directory under ``run_dir`` matching ``spec.mode``."""
     checkout_dir = run_dir / REPO_DIR
     run_git(
         str(run_dir),
@@ -355,19 +379,18 @@ def _prepare_repo_dir(spec: LocalDiffSpec, run_dir: Path) -> str:
         check=True,
     )
     if spec.mode == "staged":
-        git_dir = Path(_git_stdout(spec.repo_root, ["rev-parse", "--git-dir"]))
-        if not git_dir.is_absolute():
-            git_dir = (spec.repo_root / git_dir).resolve()
-        src_index = git_dir / "index"
-        dst_index = checkout_dir / ".git" / "index"
-        if src_index.is_file():
-            shutil.copy2(src_index, dst_index)
+        tree_sha = _git_stdout(spec.repo_root, ["write-tree"])
+        run_git(str(checkout_dir), ["read-tree", tree_sha], timeout=60.0, check=True)
+        run_git(str(checkout_dir), ["checkout-index", "--all", "--force"], timeout=60.0, check=True)
+    elif spec.mode == "worktree":
+        if spec.head_sha != EMPTY_TREE_SHA:
             run_git(
                 str(checkout_dir),
-                ["checkout-index", "--all", "--force"],
+                ["checkout", "--detach", "--quiet", spec.head_sha],
                 timeout=60.0,
                 check=True,
             )
+        _overlay_worktree_files(spec, checkout_dir)
     else:
         run_git(
             str(checkout_dir),
@@ -531,8 +554,10 @@ def agent_payload(result: LocalDiffOutcome) -> dict[str, Any]:
 def format_markdown(result: LocalDiffOutcome) -> str:
     """Human-readable Markdown output for ``msreview diff --format markdown``."""
     if result.outcome.status == "skipped" and result.outcome.reason == "empty_diff":
-        return f"### Morning Star Code Review\n\nNo changes found for `{result.ref_label}`.\n"
-    return result.report_markdown
+        label = without_controls(result.ref_label)
+        return f"### Morning Star Code Review\n\nNo changes found for `{label}`.\n"
+    text = without_controls(result.report_markdown)
+    return text if text.endswith("\n") else text + "\n"
 
 
 def _write_out_dir(out_dir: Path, result: LocalDiffOutcome) -> None:
@@ -605,6 +630,7 @@ async def run_local_diff(
     )
     run_dir = run_root / exec_id
     run_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    mark_started(run_dir)
     now = time.time()
     clock = runclock.plan_clock(now, cfg.deadline_s)
     ctx = RunContext(

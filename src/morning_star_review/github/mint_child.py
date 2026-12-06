@@ -43,7 +43,7 @@ from morning_star_review.github.app_auth import (
     missing_permissions,
     requested_permissions,
 )
-from morning_star_review.github.http import API_BASE, GitHubHttp
+from morning_star_review.github.http import GitHubHttp
 
 __all__ = [
     "ENV_CLIENT_ID",
@@ -245,7 +245,7 @@ async def mint(
     settings: AppSettings,
     *,
     check_only: bool = False,
-    base_url: str = API_BASE,
+    base_url: str | None = None,
     now: int | None = None,
     env: Mapping[str, str] | None = None,
 ) -> MintResult:

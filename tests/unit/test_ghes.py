@@ -98,3 +98,61 @@ def test_render_and_sanitize_respect_ghes_server_url(monkeypatch: pytest.MonkeyP
     rendered = sanitize_md(f"See [app]({url}) and [other](https://evil.example/x)", 1000)
     assert f"[app]({url})" in rendered
     assert "](https://evil.example" not in rendered
+
+
+def test_clone_url_rejects_untrusted_html_url_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from morning_star_review.activities.prepare import clone_url
+
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://ghe.corp.example")
+    good = SimpleNamespace(
+        owner="acme",
+        repo="widgets",
+        html_url="https://ghe.corp.example/acme/widgets/pull/1",
+    )
+    assert clone_url(good) == "https://ghe.corp.example/acme/widgets.git"  # type: ignore[arg-type]
+
+    evil = SimpleNamespace(
+        owner="acme",
+        repo="widgets",
+        html_url="https://evil.example/acme/widgets/pull/1",
+    )
+    assert clone_url(evil) == "https://ghe.corp.example/acme/widgets.git"  # type: ignore[arg-type]
+
+    userinfo = SimpleNamespace(
+        owner="acme",
+        repo="widgets",
+        html_url="https://user:pass@ghe.corp.example/acme/widgets/pull/1",
+    )
+    assert clone_url(userinfo) == "https://ghe.corp.example/acme/widgets.git"  # type: ignore[arg-type]
+
+
+async def test_test_transport_stays_on_api_github_com_even_with_ghes_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from morning_star_review.github.http import set_test_transport
+
+    monkeypatch.setenv("GITHUB_API_URL", "https://ghe.corp.example/api/v3")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"ok": True})
+
+    set_test_transport(httpx.MockTransport(handler))
+    try:
+        async with GitHubHttp("ghs_test") as gh:
+            await gh.get_json("/repos/acme/widgets/pulls/7")
+    finally:
+        set_test_transport(None)
+
+    assert seen == ["https://api.github.com/repos/acme/widgets/pulls/7"]
+
+
+def test_mint_defaults_base_url_to_none_for_env_resolution() -> None:
+    import inspect
+
+    from morning_star_review.github.mint_child import mint
+
+    assert inspect.signature(mint).parameters["base_url"].default is None
