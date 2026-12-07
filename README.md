@@ -5,10 +5,9 @@ An open-source GitHub pull-request reviewer. Each review runs as a
 as **your own GitHub App**, or it writes a report when it cannot post.
 
 - Command: `msreview` (Python package `morning_star_review`, distribution `morning-star-code-reviews`)
-- Runs as: a GitHub Action (composite) or a local CLI
-- Status: 0.3.0, alpha. See [Limitations](#limitations).
-- License: Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The agent
-  environment installs a proprietary component; see [Limitations](#limitations).
+- Runs as: a GitHub Action (composite), a persistent Mistral Cloud managed worker, an MCP server (`msreview mcp`), or a local CLI
+- Status: 1.0.0, stable. See [Limitations](#limitations).
+- License: Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
 
 ## How it works
 
@@ -68,7 +67,7 @@ You need:
 3. **Install msreview and enable your repositories:**
 
    ```bash
-   uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v0.3.0
+   uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v1.0.0
    msreview enable you/repo1 you/repo2 --app-key-file ~/Downloads/<app>.private-key.pem
    ```
 
@@ -131,7 +130,7 @@ In each repository:
 
 | Kind | Name | Value |
 |---|---|---|
-| Workflow file | `.github/workflows/morning-star-code-review.yml` | The review workflow. It pins the action to the full commit SHA of the release (with a `# v0.3.0` comment), sets `timeout-minutes: 110`, and sets `preset` when you pass `--preset` |
+| Workflow file | `.github/workflows/morning-star-code-review.yml` | The review workflow. It pins the action to the full commit SHA of the release (with a `# v1.0.0` comment), sets `timeout-minutes: 110`, and sets `preset` when you pass `--preset` |
 | Secret | `MSREVIEW_MISTRAL_API_KEY` | Your Mistral API key |
 | Secret | `MSREVIEW_APP_PRIVATE_KEY` | The App's private key (the contents of the `.pem` file) |
 | Variable | `MSREVIEW_APP_CLIENT_ID` | The App's Client ID (not a secret) |
@@ -287,7 +286,7 @@ The CLI reviews one pull request on demand. Requires Python 3.12 to 3.14, `git` 
 [uv](https://docs.astral.sh/uv/), on macOS or Linux.
 
 ```bash
-uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v0.3.0
+uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v1.0.0
 msreview setup                                       # builds the agent environment (pinned, hash-checked)
 read -rs MISTRAL_API_KEY && export MISTRAL_API_KEY   # paste the key; it is not shown or kept in history
 msreview doctor                                      # checks the key, Workflows access and the installation

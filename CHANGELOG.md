@@ -2,9 +2,72 @@
 
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/). Before 1.0, a minor version change can
-break compatibility, and a review made by an older minor version is reviewed again in
-full.
+[Semantic Versioning](https://semver.org/).
+
+## [1.0.0] - 2026-12-07
+
+First stable, 100% Apache-2.0 release: pure `mistralai` SDK agent runtime, Mistral
+Cloud Managed Workflows deployment with Zero-YAML GitHub Webhooks, coding-agent MCP
+server, Tree-sitter structural context, interactive thread Q&A, local pre-PR reviews,
+and GitHub Enterprise Server support.
+
+### Upgrade note
+
+- This is a major release (`1.0.0`), so the first review of each PR after upgrading
+  reviews the PR in full.
+- For GitHub Actions repositories, install `v1.0.0` and run
+  `msreview update --all --force` to pick up the `workflow_dispatch` and
+  `/msreview review|full` comment triggers.
+- The proprietary `mistralai-agents` / `mistralai-vibe-harness` dependency has been
+  removed; the worker and agent now share a pure Apache-2.0 `mistralai` SDK runtime.
+
+### Added
+
+- **Persistent Mistral Cloud Managed Worker (`Dockerfile.worker`, `mistral.json`,
+  `msreview worker`):**
+  - Multi-stage non-root container (`uid 1001`) serving `CodeReviewWorkflow` and
+    `GitHubWebhookWorkflow` across concurrent PRs with per-execution isolated scratch
+    directories, HMAC seal keys, ownership-marked cleanup, and lazily minted
+    repository-scoped GitHub App installation tokens.
+  - Rotating Mistral service-account token support (`MISTRAL_SA_TOKEN_PATH`) across
+    both worker and agent subprocesses with no static `MISTRAL_API_KEY` required.
+- **Zero-YAML GitHub Webhooks (`morning_star_review.webhooks`):**
+  - Constant-time `X-Hub-Signature-256` signature verification, HTTP payload handling,
+    and deterministic `GitHubWebhookWorkflow` (`msreview-github-webhook`) routing
+    `pull_request`, `issue_comment` (`/msreview review|full|dismiss`), and
+    `pull_request_review_comment` (`/msreview ask|dismiss`, `@bot`) events into
+    `CodeReviewWorkflow` with fork approval gating.
+- **Coding-Agent MCP Server (`msreview mcp`):**
+  - Zero-extra-dependency stdio JSON-RPC 2.0 MCP server exposing `review_local_diff`,
+    `get_pr_findings` (author-verified against `bot_login` / `MSREVIEW_BOT_LOGIN`),
+    and `dismiss_finding`.
+- **Tree-sitter Structural Context, Repo Guidance & Persistent Dismissal Memory:**
+  - Read-only Tree-sitter prepass (Python, TypeScript/JS, Go, Rust, Java, C/C++)
+    surfacing callers of modified symbols, enclosing definitions, and related tests.
+  - Automatic bounded ingestion of base-branch `AGENTS.md`, `CLAUDE.md`, and
+    `CONTRIBUTING.md` plus `/msreview dismiss <id> <reason> --remember <rule>`.
+- **Specialized Ensemble Lenses & Interactive Thread Q&A:**
+  - Optional complementary explorer lenses (`correctness`, `security`, `reliability`)
+    and in-thread `/msreview ask` / `@bot` verification replies with auto-dismissal
+    when a finding is refuted.
+- **Local Pre-PR Reviews (`msreview diff`) & Local In-Process CI (`local: "true"`):**
+  - Run the full review pipeline on uncommitted working-tree changes, staged changes,
+    or `<base>..HEAD` with Markdown or coding-agent JSON output.
+- **On-Demand Triggers, GitHub Check Runs & GHES Support:**
+  - `/msreview review`, `/msreview full`, `workflow_dispatch`, optional GitHub Check
+    Runs (`checks: true`), `incremental_preset`, and GitHub Enterprise Server routing
+    via `GITHUB_API_URL` / `GITHUB_SERVER_URL`.
+- **30-Case Multi-Language Open PR Benchmark (`eval/benchmark/suite.yaml`):**
+  - Reproducible precision, recall, verifier refutation, cost, and latency scorecards.
+
+### Changed
+
+- Upgraded to `mistralai==3.11.0` and `mistralai-workflows==4.0.1`.
+- Replaced `mistralai-agents` with an in-repo Apache-2.0 async agent runtime using
+  Mistral prompt-prefix caching (`prompt_cache_key`) and cached-token cost tracking.
+- Added `zai-glm-5-4` as the default primary explorer/verifier model in presets.
+- Improved reconciliation to detect surrounding-code fixes, re-anchor carried lines,
+  and keep merge-sync pushes incremental.
 
 ## [0.3.0] - 2026-11-24
 
@@ -315,6 +378,7 @@ First public release.
   workspace. The API cannot delete these records.
 - Only github.com is supported (no GitHub Enterprise Server).
 
+[1.0.0]: https://github.com/ThomsenDrake/morning-star-code-reviews/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/ThomsenDrake/morning-star-code-reviews/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ThomsenDrake/morning-star-code-reviews/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ThomsenDrake/morning-star-code-reviews/compare/v0.1.0...v0.1.1
