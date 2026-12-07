@@ -31,7 +31,6 @@ from morning_star_review.github.http import GitHubHttp
 from morning_star_review.github.state import (
     decode_state,
     find_summary_comment,
-    is_summary_body,
 )
 
 __all__ = [
@@ -107,7 +106,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "bot_login": {
                     "type": "string",
-                    "description": "Optional bot login to match the summary comment author.",
+                    "description": (
+                        "GitHub App bot login that authored the summary comment "
+                        "(e.g. my-app[bot]; defaults to MSREVIEW_BOT_LOGIN)."
+                    ),
                 },
             },
             "required": ["pr_url"],
@@ -209,7 +211,15 @@ async def get_pr_findings_tool(
         raise ValueError("pr_url is required")
     ref = parse_pr_url(pr_url)
     include_closed = bool(args.get("include_closed", False))
-    bot_login = str(args["bot_login"]).strip() if args.get("bot_login") else None
+    bot_login = (
+        str(args["bot_login"]).strip()
+        if args.get("bot_login")
+        else (os.environ.get("MSREVIEW_BOT_LOGIN") or "").strip() or None
+    )
+    if not bot_login:
+        raise ValueError(
+            "bot_login (or MSREVIEW_BOT_LOGIN) is required to verify the summary comment author"
+        )
     token = _github_token()
 
     factory = github_client_factory or (lambda tok: GitHubHttp(tok, timeout_s=15.0))
@@ -221,13 +231,6 @@ async def get_pr_findings_tool(
         comments = await gh.paginate(comments_path)
 
     summary = find_summary_comment(comments, bot_login)
-    if summary is None and bot_login is None:
-        candidates = [c for c in comments if isinstance(c, dict) and is_summary_body(c.get("body"))]
-        if candidates:
-            summary = max(
-                candidates,
-                key=lambda c: (str(c.get("updated_at") or ""), int(c.get("id") or 0)),
-            )
 
     if summary is None:
         return {

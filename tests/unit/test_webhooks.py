@@ -9,12 +9,16 @@ from typing import Any
 
 import pytest
 
-from morning_star_review.core.contract import ReviewOutcome
+from morning_star_review.core.config import resolve as resolve_config
+from morning_star_review.core.contract import OperatorPolicy, ReviewOutcome, ReviewRequest
+from morning_star_review.github.fetch import decide_skip
 from morning_star_review.webhooks import (
+    WebhookDefaults,
     WebhookEvent,
     dispatch_webhook_event,
     handle_http_webhook,
     parse_github_webhook,
+    set_webhook_defaults_provider,
     verify_github_signature,
 )
 
@@ -26,18 +30,30 @@ def _sign(body: bytes, secret: str) -> str:
 
 
 def _pr_payload(
-    *, action: str = "opened", state: str = "open", draft: bool = False
+    *,
+    action: str = "opened",
+    state: str = "open",
+    draft: bool = False,
+    fork: bool = False,
+    author_association: str = "OWNER",
 ) -> dict[str, Any]:
+    head_repo = (
+        {"id": 202, "full_name": "external/widget"}
+        if fork
+        else {"id": 101, "full_name": "acme/widget"}
+    )
     return {
         "action": action,
         "number": 12,
-        "repository": {"full_name": "acme/widget"},
+        "repository": {"id": 101, "full_name": "acme/widget"},
         "pull_request": {
             "number": 12,
             "state": state,
             "draft": draft,
+            "author_association": author_association,
             "html_url": "https://github.com/acme/widget/pull/12",
-            "head": {"sha": HEAD_SHA},
+            "head": {"sha": HEAD_SHA, "repo": head_repo},
+            "base": {"repo": {"id": 101, "full_name": "acme/widget"}},
         },
     }
 
@@ -110,13 +126,16 @@ def test_parse_pull_request_events() -> None:
     assert d_open.execution_id is not None
 
     d_draft = parse_github_webhook("pull_request", _pr_payload(action="opened", draft=True))
-    assert d_draft.action == "ignored"
-    assert d_draft.reason == "draft"
+    assert d_draft.action == "dispatch"
+    assert d_draft.request is not None
+    assert d_draft.request.policy.review_drafts is False
 
     d_draft_allowed = parse_github_webhook(
         "pull_request", _pr_payload(action="opened", draft=True), review_drafts=True
     )
     assert d_draft_allowed.action == "dispatch"
+    assert d_draft_allowed.request is not None
+    assert d_draft_allowed.request.policy.review_drafts is True
 
     d_ready = parse_github_webhook(
         "pull_request", _pr_payload(action="ready_for_review", draft=False)
@@ -125,6 +144,26 @@ def test_parse_pull_request_events() -> None:
 
     d_closed = parse_github_webhook("pull_request", _pr_payload(action="closed", state="closed"))
     assert d_closed.action == "ignored"
+
+    d_untrusted_fork = parse_github_webhook(
+        "pull_request",
+        _pr_payload(action="opened", fork=True, author_association="FIRST_TIME_CONTRIBUTOR"),
+    )
+    assert d_untrusted_fork.action == "ignored"
+    assert d_untrusted_fork.reason == "fork_pr_requires_approval"
+
+    d_trusted_fork = parse_github_webhook(
+        "pull_request",
+        _pr_payload(action="opened", fork=True, author_association="COLLABORATOR"),
+    )
+    assert d_trusted_fork.action == "dispatch"
+
+    d_opt_in_fork = parse_github_webhook(
+        "pull_request",
+        _pr_payload(action="opened", fork=True, author_association="NONE"),
+        allow_fork_prs=True,
+    )
+    assert d_opt_in_fork.action == "dispatch"
 
 
 def test_parse_issue_comment_commands() -> None:
@@ -144,7 +183,45 @@ def test_parse_issue_comment_commands() -> None:
     assert d_full.action == "dispatch"
     assert d_full.request is not None
     assert d_full.request.trigger_command == "full"
-    assert d_full.request.force is True
+    assert d_full.request.force is False
+
+    cfg, _ = resolve_config(None, d_full.request.overrides, d_full.request.policy)
+    assert (
+        decide_skip(
+            d_full.request,
+            state="open",
+            merged=False,
+            draft=False,
+            head_sha=HEAD_SHA,
+            prior=None,
+            cfg=cfg,
+            trigger_allowed=False,
+        )
+        == "unauthorized"
+    )
+    forced_unauth = ReviewRequest(
+        pr_url="https://github.com/acme/widget/pull/12",
+        repo="acme/widget",
+        mode="ci",
+        force=True,
+        trigger_command="full",
+        trigger_author="outsider",
+        policy=OperatorPolicy(trust_repo_config_models=True),
+        run_label="test",
+    )
+    assert (
+        decide_skip(
+            forced_unauth,
+            state="open",
+            merged=False,
+            draft=False,
+            head_sha=HEAD_SHA,
+            prior=None,
+            cfg=cfg,
+            trigger_allowed=False,
+        )
+        == "unauthorized"
+    )
 
     d_dismiss = parse_github_webhook(
         "issue_comment",
@@ -271,3 +348,19 @@ async def test_github_webhook_workflow_local_dispatch(monkeypatch: pytest.Monkey
     assert dispatched.status == "dispatched"
     assert dispatched.outcome == expected_outcome
     assert dispatched.execution_id is not None
+
+    set_webhook_defaults_provider(
+        lambda: WebhookDefaults(bot_login="discovered-bot[bot]", deadline_minutes=30.0)
+    )
+    try:
+        mention_res = await dispatch_webhook_event(
+            WebhookEvent(
+                event_name="pull_request_review_comment",
+                delivery_id="d2",
+                payload=_review_comment_payload("@discovered-bot why is this needed?"),
+            )
+        )
+        assert mention_res.status == "dispatched"
+        assert mention_res.reason == "pull_request_review_comment:ask"
+    finally:
+        set_webhook_defaults_provider(None)

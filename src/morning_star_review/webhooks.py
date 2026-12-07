@@ -11,7 +11,9 @@ import hashlib
 import hmac
 import json
 import re
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
+from datetime import timedelta
 from typing import Any, Literal
 
 from mistralai import workflows
@@ -43,20 +45,58 @@ __all__ = [
     "WEBHOOK_WF_NAME",
     "GitHubWebhookWorkflow",
     "WebhookDecision",
+    "WebhookDefaults",
     "WebhookEvent",
     "WebhookResult",
     "dispatch_webhook_event",
     "handle_http_webhook",
+    "load_webhook_defaults",
     "make_webhook_execution_id",
     "parse_github_webhook",
+    "set_webhook_defaults_provider",
     "verify_github_signature",
 ]
 
 WEBHOOK_WF_NAME = "msreview-github-webhook"
 
 _PR_TRIGGER_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
+_TRUSTED_FORK_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _SAFE_SLUG = re.compile(r"[^a-z0-9-]+")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+_CHILD_TIMEOUT_MARGIN_MIN = 5.0
+
+
+class WebhookDefaults(Contract):
+    """Managed worker defaults fetched via an activity for deterministic webhook routing."""
+
+    bot_login: str | None = Field(default=None, max_length=100)
+    deadline_minutes: float | None = Field(default=None, ge=1.0, le=300.0)
+    allow_fork_prs: bool = False
+
+
+_defaults_lock = threading.Lock()
+_defaults_provider: Callable[[], WebhookDefaults] | None = None
+
+
+def set_webhook_defaults_provider(provider: Callable[[], WebhookDefaults] | None) -> None:
+    """Install or clear the managed worker webhook defaults provider."""
+    global _defaults_provider
+    with _defaults_lock:
+        _defaults_provider = provider
+
+
+@workflows.activity(
+    name="msreview_webhook_defaults",
+    start_to_close_timeout=timedelta(seconds=30),
+    retry_policy_max_attempts=2,
+)
+async def load_webhook_defaults() -> WebhookDefaults:
+    """Read managed worker webhook defaults inside an activity for workflow determinism."""
+    with _defaults_lock:
+        provider = _defaults_provider
+    if provider is None:
+        return WebhookDefaults()
+    return provider()
 
 
 class WebhookEvent(Contract):
@@ -69,6 +109,8 @@ class WebhookEvent(Contract):
     default_preset: PresetName | None = None
     review_drafts: bool = False
     allow_unknown_models: bool = False
+    allow_fork_prs: bool = False
+    deadline_minutes: float | None = Field(default=None, ge=1.0, le=300.0)
 
 
 class WebhookDecision(Contract):
@@ -173,6 +215,28 @@ def _delivery_tag(delivery_id: str, fallback: str) -> str:
     return clean or fallback
 
 
+def _is_fork_pr(pr: Mapping[str, Any]) -> bool:
+    raw_head = pr.get("head")
+    raw_base = pr.get("base")
+    if not isinstance(raw_head, dict) or not isinstance(raw_base, dict):
+        return False
+    if "repo" not in raw_head or "repo" not in raw_base:
+        return False
+    head_repo = raw_head.get("repo")
+    base_repo = raw_base.get("repo")
+    if head_repo is None:
+        return True
+    if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
+        return False
+    head_id = head_repo.get("id")
+    base_id = base_repo.get("id")
+    if head_id is not None and base_id is not None:
+        return head_id != base_id
+    head_full = str(head_repo.get("full_name") or "").strip().lower()
+    base_full = str(base_repo.get("full_name") or "").strip().lower()
+    return bool(head_full and base_full and head_full != base_full)
+
+
 def parse_github_webhook(
     event_name: str,
     payload: Mapping[str, Any],
@@ -182,6 +246,7 @@ def parse_github_webhook(
     default_preset: PresetName | None = None,
     review_drafts: bool = False,
     allow_unknown_models: bool = False,
+    allow_fork_prs: bool = False,
 ) -> WebhookDecision:
     """Translate a GitHub webhook event into either a ``ReviewRequest`` or an ignore reason."""
     event = event_name.strip().lower()
@@ -205,9 +270,13 @@ def parse_github_webhook(
             return WebhookDecision(action="ignored", reason="missing_pull_request")
         if str(pr.get("state") or "").lower() != "open":
             return WebhookDecision(action="ignored", reason="pr_not_open")
-        is_draft = bool(pr.get("draft"))
-        if is_draft and not review_drafts and action != "ready_for_review":
-            return WebhookDecision(action="ignored", reason="draft")
+        author_assoc = str(pr.get("author_association") or "").strip().upper()
+        if (
+            _is_fork_pr(pr)
+            and not allow_fork_prs
+            and author_assoc not in _TRUSTED_FORK_ASSOCIATIONS
+        ):
+            return WebhookDecision(action="ignored", reason="fork_pr_requires_approval")
         number = int(pr.get("number") or payload.get("number") or 0)
         resolved = _canonical_pr_info(str(pr.get("html_url") or ""), repo_full, number)
         if resolved is None:
@@ -276,7 +345,7 @@ def parse_github_webhook(
                 repo=repo_name,
                 mode="ci",
                 post="auto",
-                force=(review_cmd == "full"),
+                force=False,
                 trigger_command=review_cmd,
                 trigger_author=author,
                 overrides=RunOverrides(),
@@ -370,6 +439,7 @@ def handle_http_webhook(
     default_preset: PresetName | None = None,
     review_drafts: bool = False,
     allow_unknown_models: bool = False,
+    allow_fork_prs: bool = False,
 ) -> tuple[int, dict[str, Any], WebhookDecision | None]:
     """Validate and parse a raw HTTP GitHub webhook request.
 
@@ -400,6 +470,7 @@ def handle_http_webhook(
         default_preset=default_preset,
         review_drafts=review_drafts,
         allow_unknown_models=allow_unknown_models,
+        allow_fork_prs=allow_fork_prs,
     )
     if decision.action == "ignored":
         return 200, {"status": "ignored", "reason": decision.reason}, decision
@@ -417,14 +488,28 @@ def handle_http_webhook(
 
 async def dispatch_webhook_event(event: WebhookEvent) -> WebhookResult:
     """Parse ``event`` and run ``CodeReviewWorkflow`` as a child workflow or locally."""
+    bot_login = event.bot_login
+    deadline_minutes = event.deadline_minutes
+    allow_fork_prs = event.allow_fork_prs
+
+    if bot_login is None or deadline_minutes is None or not allow_fork_prs:
+        defaults = await load_webhook_defaults()
+        if bot_login is None:
+            bot_login = defaults.bot_login
+        if deadline_minutes is None:
+            deadline_minutes = defaults.deadline_minutes
+        if not allow_fork_prs:
+            allow_fork_prs = defaults.allow_fork_prs
+
     decision = parse_github_webhook(
         event.event_name,
         event.payload,
         delivery_id=event.delivery_id,
-        bot_login=event.bot_login,
+        bot_login=bot_login,
         default_preset=event.default_preset,
         review_drafts=event.review_drafts,
         allow_unknown_models=event.allow_unknown_models,
+        allow_fork_prs=allow_fork_prs,
     )
     if decision.action != "dispatch" or decision.request is None:
         return WebhookResult(status="ignored", reason=decision.reason)
@@ -438,10 +523,15 @@ async def dispatch_webhook_event(event: WebhookEvent) -> WebhookResult:
         in_wf = False
 
     if in_wf:
+        child_timeout = (
+            min(EXECUTION_TIMEOUT, timedelta(minutes=deadline_minutes + _CHILD_TIMEOUT_MARGIN_MIN))
+            if deadline_minutes is not None
+            else EXECUTION_TIMEOUT
+        )
         outcome = await workflows.execute_workflow(
             CodeReviewWorkflow,
             params=decision.request,
-            execution_timeout=EXECUTION_TIMEOUT,
+            execution_timeout=child_timeout,
             execution_id=decision.execution_id,
         )
     else:

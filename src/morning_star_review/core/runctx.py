@@ -24,10 +24,13 @@ from morning_star_review.core.errors import MsreviewNoRunContext
 __all__ = [
     "MIN_SEAL_KEY_BYTES",
     "ManagedContextResolver",
+    "ManagedFinishCallback",
     "RunContext",
     "TokenBox",
     "clear_managed_resolver",
     "clear_run_context",
+    "finish_managed_execution",
+    "is_managed_mode",
     "read_sa_token",
     "resolve_run_context",
     "run_context",
@@ -211,10 +214,12 @@ class RunContext:
 
 
 ManagedContextResolver = Callable[[str, ReviewRequest], RunContext]
+ManagedFinishCallback = Callable[[str], None]
 
 _lock = threading.Lock()
 _current: RunContext | None = None
 _managed_resolver: ManagedContextResolver | None = None
+_managed_finish: ManagedFinishCallback | None = None
 
 
 def set_run_context(ctx: RunContext) -> None:
@@ -231,16 +236,40 @@ def set_run_context(ctx: RunContext) -> None:
         _current = ctx
 
 
-def set_managed_resolver(resolver: ManagedContextResolver | None) -> None:
+def set_managed_resolver(
+    resolver: ManagedContextResolver | None,
+    *,
+    on_finish: ManagedFinishCallback | None = None,
+) -> None:
     """Install or clear the per-execution context resolver used by persistent managed workers."""
-    global _managed_resolver
+    global _managed_resolver, _managed_finish
     with _lock:
         _managed_resolver = resolver
+        _managed_finish = on_finish if resolver is not None else None
 
 
 def clear_managed_resolver() -> None:
     """Clear the managed worker context resolver."""
     set_managed_resolver(None)
+
+
+def is_managed_mode() -> bool:
+    """True when running under a persistent managed worker (no single-run pin installed)."""
+    with _lock:
+        return _current is None and _managed_resolver is not None
+
+
+def finish_managed_execution(execution_id: str) -> None:
+    """Notify the managed worker that ``execution_id`` reached a terminal state."""
+    with _lock:
+        if _current is not None:
+            return
+        cb = _managed_finish
+    if cb is not None:
+        try:
+            cb(execution_id)
+        except Exception as exc:
+            log.warning("managed execution cleanup failed: %s", type(exc).__name__)
 
 
 def run_context() -> RunContext:
@@ -267,7 +296,8 @@ def resolve_run_context(
 
 def clear_run_context() -> None:
     """Forget the context and managed resolver (driver shutdown and tests)."""
-    global _current, _managed_resolver
+    global _current, _managed_resolver, _managed_finish
     with _lock:
         _current = None
         _managed_resolver = None
+        _managed_finish = None

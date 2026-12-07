@@ -55,7 +55,8 @@ deployment (`msreview-worker`) so target repositories need **zero**
 | `DEPLOYMENT_NAME` | Optional | Managed deployment name (default: `msreview-worker`) |
 | `MSREVIEW_RUN_ROOT` | Optional | Per-execution scratch directory (default: `/tmp/msreview-runs`) |
 | `MSREVIEW_SEAL_SECRET` | Optional | Master HMAC key for sealing activity payloads (random per boot if omitted) |
-| `MSREVIEW_DEADLINE_MINUTES` | Optional | Per-review wall-clock deadline in minutes (5–60, default: `25`) |
+| `MSREVIEW_DEADLINE_MINUTES` | Optional | Per-review wall-clock deadline in minutes (20–300, default: `25`) |
+| `MSREVIEW_ALLOW_FORK_PRS` | Optional | Set `true` to auto-review PRs from untrusted fork authors without maintainer approval (default: `false`) |
 | `MSREVIEW_TELEMETRY` | Optional | Set `true` to keep OpenTelemetry enabled in agent subprocesses |
 
 ## Coding-Agent MCP Server (`msreview mcp`)
@@ -81,6 +82,7 @@ Available MCP tools:
   `blocking`, `findings`, `cost_usd`, `usage`, `coverage`). Requires `MISTRAL_API_KEY`
   or `MISTRAL_SA_TOKEN_PATH`.
 - **`get_pr_findings`**: Fetch open (or all) structured findings and remembered rules
-  from a PR's Morning Star summary comment.
+  from a PR's Morning Star summary comment. Requires `bot_login` (or `MSREVIEW_BOT_LOGIN`)
+  to verify the summary comment author.
 - **`dismiss_finding`**: Post `/msreview dismiss <finding_id> <reason> [--remember <rule>]`
   to a PR. Requires `GITHUB_TOKEN` (or `MSREVIEW_GITHUB_TOKEN`).

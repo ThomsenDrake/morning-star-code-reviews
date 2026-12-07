@@ -78,7 +78,11 @@ ConfigSource = Literal["base_file", "default", "invalid_fell_back"]
 
 def read_client(ctx: RunContext) -> GitHubHttp:
     """Client for the reads of ``fetch_pr``: the App token, else the read-only token."""
-    return GitHubHttp(ctx.current_github_token() or ctx.read_token)
+    from morning_star_review.core import runclock
+
+    clock = runclock.from_context(ctx)
+    wait_until = clock.github_wait_until() if clock is not None else None
+    return GitHubHttp(ctx.current_github_token() or ctx.read_token, wait_until_epoch=wait_until)
 
 
 def _repo_path(owner: str, repo: str) -> str:
@@ -173,6 +177,8 @@ def decide_skip(
     """
     if req.expected_head_sha and req.expected_head_sha != head_sha:
         return "superseded"
+    if req.trigger_command in ("review", "full") and not trigger_allowed:
+        return "unauthorized"
     if req.force:
         return None
     if state == "closed" or merged:
@@ -180,7 +186,7 @@ def decide_skip(
     if req.refresh:
         return None if prior is not None and prior.head_sha == head_sha else "not_reviewed"
     if req.trigger_command in ("review", "full"):
-        return None if trigger_allowed else "unauthorized"
+        return None
     if draft and not cfg.review_drafts:
         return "draft"
     if (
@@ -364,26 +370,31 @@ async def build_snapshot(
     thread_questions: list[ThreadQuestion] = []
     if prior is not None and gh.has_token:
         # Commands only act on the findings of an earlier review.
+        review_comments: list[Any] = []
+        try:
+            review_comments = await gh.paginate(f"{base}/pulls/{number}/comments")
+        except MsreviewError as exc:
+            log.warning("review comments unavailable: %s", exc)
         commands = await collect_commands(
-            comments,
+            [*comments, *review_comments],
             bot_login=ctx.bot_login,
             pr_author=pr_author,
             author_may_dismiss=cfg.author_may_dismiss,
             permission=perms.get,
         )
-        if ctx.bot_login and any(f.comment_id is not None for f in prior.findings):
-            try:
-                review_comments = await gh.paginate(f"{base}/pulls/{number}/comments")
-                thread_questions = await collect_thread_questions(
-                    review_comments,
-                    bot_login=ctx.bot_login,
-                    pr_author=pr_author,
-                    author_may_dismiss=cfg.author_may_dismiss,
-                    prior_findings=prior.findings,
-                    permission=perms.get,
-                )
-            except MsreviewError as exc:
-                log.warning("review comments unavailable for thread Q&A: %s", exc)
+        if (
+            ctx.bot_login
+            and review_comments
+            and any(f.comment_id is not None for f in prior.findings)
+        ):
+            thread_questions = await collect_thread_questions(
+                review_comments,
+                bot_login=ctx.bot_login,
+                pr_author=pr_author,
+                author_may_dismiss=cfg.author_may_dismiss,
+                prior_findings=prior.findings,
+                permission=perms.get,
+            )
 
     compare_from_prior: CompareStatus | None = None
     merges = False

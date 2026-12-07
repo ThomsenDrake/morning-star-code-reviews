@@ -2,27 +2,38 @@
 
 from __future__ import annotations
 
+import inspect
 import json
+import os
 from pathlib import Path
 from typing import Any
 
+import mistralai.workflows as workflows_sdk
 import pytest
 
 from morning_star_review.activities.agent_launcher import agent_env
 from morning_star_review.agent.runtime import MistralChatBackend
+from morning_star_review.core import runclock
 from morning_star_review.core.contract import OperatorPolicy, ReviewRequest
 from morning_star_review.core.errors import MsreviewNoRunContext
 from morning_star_review.core.guard import guard
 from morning_star_review.core.runctx import (
     RunContext,
     clear_run_context,
+    finish_managed_execution,
     read_sa_token,
     resolve_run_context,
     set_managed_resolver,
     set_run_context,
 )
 from morning_star_review.core.seal import request_digest
-from morning_star_review.managed_worker import ManagedContextManager, ManagedWorkerConfig
+from morning_star_review.github.fetch import read_client
+from morning_star_review.github.publish import write_client
+from morning_star_review.managed_worker import (
+    ManagedContextManager,
+    ManagedWorkerConfig,
+    _build_worker_config,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -120,8 +131,85 @@ def test_managed_config_from_env_parses_pem_and_clamps_deadline(tmp_path: Path) 
     assert cfg.has_mistral_auth()
     assert cfg.app_private_key_pem is not None
     assert b"\nLINE\n" in cfg.app_private_key_pem
-    assert cfg.deadline_minutes == 60.0
+    assert cfg.deadline_minutes == float(runclock.MAX_DEADLINE_MINUTES)
     assert cfg.telemetry is True
+
+    too_short = ManagedWorkerConfig.from_env({"MSREVIEW_DEADLINE_MINUTES": "5"})
+    assert too_short.deadline_minutes == float(runclock.MIN_DEADLINE_MINUTES)
+    clock = runclock.plan_clock(1000.0, too_short.deadline_minutes * 60.0)
+    assert clock.limits("explore", verify=True).stop_epoch > 1000.0
+
+
+def test_build_worker_config_resolves_with_pinned_workflows_sdk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEPLOYMENT_NAME", raising=False)
+    sa_file = tmp_path / "sa-token"
+    sa_file.write_text("sa-tok", encoding="utf-8")
+    cfg = ManagedWorkerConfig(
+        deployment_name="msreview-worker-prod",
+        mistral_sa_token_path=str(sa_file),
+    )
+    app_cfg = _build_worker_config(cfg)
+    mod = inspect.getmodule(workflows_sdk.run_worker)
+    assert mod is not None
+    resolved = mod.resolve_worker_config(app_cfg)
+    assert resolved.worker.deployment_name == "msreview-worker-prod"
+    assert resolved.common.mistral_sa_token_path == str(sa_file)
+
+
+def test_managed_cleanup_and_stale_sweep_preserve_active_runs(tmp_path: Path) -> None:
+    now = 10_000.0
+    cfg = ManagedWorkerConfig(
+        run_root=str(tmp_path),
+        mistral_api_key="mk-test",
+        static_github_token="ghp_test",
+        seal_secret=b"c" * 32,
+        deadline_minutes=25.0,
+    )
+    mgr = ManagedContextManager(cfg, on_worker=False, now_fn=lambda: now)
+    set_managed_resolver(mgr.resolve, on_finish=mgr.cleanup_execution)
+    try:
+        active_ctx = mgr.resolve("exec-active", _sample_req(1))
+        done_ctx = mgr.resolve("exec-done", _sample_req(2))
+        active_ctx.run_dir.mkdir(parents=True, exist_ok=True)
+        done_ctx.run_dir.mkdir(parents=True, exist_ok=True)
+
+        stale_dir = tmp_path / "exec-orphan"
+        stale_dir.mkdir(parents=True, exist_ok=True)
+        os.utime(stale_dir, (now - 7200.0, now - 7200.0))
+
+        finish_managed_execution("exec-done")
+        assert not done_ctx.run_dir.exists()
+        assert active_ctx.run_dir.exists()
+
+        removed = mgr.sweep_stale_runs()
+        assert removed == 1
+        assert not stale_dir.exists()
+        assert active_ctx.run_dir.exists()
+    finally:
+        clear_run_context()
+
+
+def test_managed_github_clients_inherit_run_clock_wait_cutoff(tmp_path: Path) -> None:
+    clear_run_context()
+    cfg = ManagedWorkerConfig(
+        run_root=str(tmp_path),
+        mistral_api_key="mk-test",
+        static_github_token="ghp_test",
+        seal_secret=b"w" * 32,
+        deadline_minutes=25.0,
+    )
+    mgr = ManagedContextManager(cfg, on_worker=False, now_fn=lambda: 5000.0)
+    ctx = mgr.resolve("exec-wait", _sample_req(9))
+    expected_clock = runclock.from_context(ctx)
+    assert expected_clock is not None
+
+    rc = read_client(ctx)
+    wc = write_client(ctx)
+    assert wc is not None
+    assert rc._wait_until == expected_clock.github_wait_until()
+    assert wc._wait_until == expected_clock.github_wait_until()
 
 
 @pytest.mark.asyncio

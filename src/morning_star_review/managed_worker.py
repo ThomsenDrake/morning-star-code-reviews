@@ -15,6 +15,7 @@ import hmac
 import logging
 import os
 import secrets
+import shutil
 import sys
 import tempfile
 import threading
@@ -27,7 +28,11 @@ from typing import Any
 
 from morning_star_review.core.contract import ReviewRequest
 from morning_star_review.core.naming import parse_pr_url
-from morning_star_review.core.runclock import plan_clock
+from morning_star_review.core.runclock import (
+    MAX_DEADLINE_MINUTES,
+    MIN_DEADLINE_MINUTES,
+    plan_clock,
+)
 from morning_star_review.core.runctx import (
     MIN_SEAL_KEY_BYTES,
     RunContext,
@@ -95,6 +100,7 @@ class ManagedWorkerConfig:
     mistral_api_key: str = field(default="", repr=False)
     seal_secret: bytes = field(default_factory=lambda: secrets.token_bytes(32), repr=False)
     deadline_minutes: float = _DEFAULT_DEADLINE_MINUTES
+    allow_fork_prs: bool = False
     telemetry: bool = False
     max_cached_contexts: int = _MAX_CACHED_CONTEXTS
 
@@ -126,7 +132,7 @@ class ManagedWorkerConfig:
             deadline = float(source.get("MSREVIEW_DEADLINE_MINUTES") or _DEFAULT_DEADLINE_MINUTES)
         except ValueError:
             deadline = _DEFAULT_DEADLINE_MINUTES
-        deadline = max(5.0, min(60.0, deadline))
+        deadline = max(float(MIN_DEADLINE_MINUTES), min(float(MAX_DEADLINE_MINUTES), deadline))
         return cls(
             deployment_name=(source.get("DEPLOYMENT_NAME") or DEFAULT_DEPLOYMENT_NAME).strip(),
             run_root=(source.get("MSREVIEW_RUN_ROOT") or DEFAULT_RUN_ROOT).strip(),
@@ -139,6 +145,7 @@ class ManagedWorkerConfig:
             mistral_api_key=api_key,
             seal_secret=seal_secret,
             deadline_minutes=deadline,
+            allow_fork_prs=_parse_bool(source.get("MSREVIEW_ALLOW_FORK_PRS")),
             telemetry=_parse_bool(source.get("MSREVIEW_TELEMETRY")),
         )
 
@@ -158,11 +165,12 @@ async def mint_repo_token(
     repo: str,
     *,
     now_fn: Callable[[], int] | None = None,
+    wait_until_epoch: float | None = None,
 ) -> str | None:
     """Mint a short-lived GitHub App installation token scoped to ``owner/repo``."""
     now = int(now_fn() if now_fn is not None else time.time())
     app_jwt = make_app_jwt(client_id, private_key_pem, now)
-    async with GitHubHttp(app_jwt, timeout_s=15.0) as gh:
+    async with GitHubHttp(app_jwt, timeout_s=15.0, wait_until_epoch=wait_until_epoch) as gh:
         inst = await find_installation(gh, owner, repo)
         if inst is None:
             log.warning("GitHub App is not installed on %s/%s", owner, repo)
@@ -210,14 +218,16 @@ class ManagedContextManager:
         self._bot_login = cfg.bot_login
         self._lock = threading.Lock()
         self._contexts: OrderedDict[str, RunContext] = OrderedDict()
+        self._last_sweep_epoch: float = 0.0
 
     @property
     def bot_login(self) -> str | None:
         return self._bot_login
 
     async def initialize(self) -> None:
-        """Discover the GitHub App bot login once at worker startup if needed."""
+        """Discover the GitHub App bot login once at worker startup and sweep stale runs."""
         Path(self.cfg.run_root).mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.sweep_stale_runs()
         client_id = self.cfg.app_client_id
         pem = self.cfg.app_private_key_pem
         if self._bot_login is None and client_id and pem:
@@ -226,6 +236,68 @@ class ManagedContextManager:
             except Exception as exc:
                 log.warning("could not discover GitHub App bot_login: %s", type(exc).__name__)
 
+    def _safe_run_dir(self, execution_id: str) -> Path | None:
+        if (
+            not execution_id
+            or "/" in execution_id
+            or "\\" in execution_id
+            or execution_id in (".", "..")
+        ):
+            return None
+        root = Path(self.cfg.run_root).resolve()
+        candidate = (root / execution_id).resolve()
+        if candidate.parent != root:
+            return None
+        return candidate
+
+    def cleanup_execution(self, execution_id: str) -> None:
+        """Drop ``execution_id`` from the cache and delete its scratch directory."""
+        with self._lock:
+            self._contexts.pop(execution_id, None)
+        target = self._safe_run_dir(execution_id)
+        if target is not None and target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+
+    def sweep_stale_runs(self, *, retention_s: float | None = None) -> int:
+        """Remove expired run directories while never deleting active executions."""
+        root = Path(self.cfg.run_root)
+        if not root.exists():
+            return 0
+        now = self._now()
+        grace_s = 600.0
+        cutoff_age = (
+            retention_s
+            if retention_s is not None
+            else max(self.cfg.deadline_minutes * 60.0 + grace_s, 1800.0)
+        )
+        with self._lock:
+            active_ids = {
+                exec_id
+                for exec_id, ctx in self._contexts.items()
+                if ctx.hard_epoch is None or now < ctx.hard_epoch + grace_s
+            }
+            expired_ids = [exec_id for exec_id in list(self._contexts) if exec_id not in active_ids]
+            for exec_id in expired_ids:
+                self._contexts.pop(exec_id, None)
+            self._last_sweep_epoch = now
+
+        removed = 0
+        try:
+            entries = list(root.iterdir())
+        except OSError:
+            return 0
+        for entry in entries:
+            if not entry.is_dir() or entry.name in active_ids:
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if now - mtime >= cutoff_age or entry.name in expired_ids:
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+        return removed
+
     def _derive_seal_key(self, execution_id: str) -> bytes:
         return hmac.new(
             self.cfg.seal_secret,
@@ -233,7 +305,9 @@ class ManagedContextManager:
             hashlib.sha256,
         ).digest()
 
-    def _make_token_box(self, req: ReviewRequest) -> TokenBox | None:
+    def _make_token_box(
+        self, req: ReviewRequest, *, wait_until_epoch: float | None = None
+    ) -> TokenBox | None:
         if self._token_minter is None and not self.cfg.has_app_auth():
             return None
         ref = parse_pr_url(req.pr_url)
@@ -246,12 +320,19 @@ class ManagedContextManager:
             pem = self.cfg.app_private_key_pem
             if not client_id or not pem:
                 return None
-            return await mint_repo_token(client_id, pem, owner, repo)
+            return await mint_repo_token(
+                client_id,
+                pem,
+                owner,
+                repo,
+                wait_until_epoch=wait_until_epoch,
+            )
 
         return TokenBox(token="", minted_epoch=0.0, refresh=_refresh)
 
     def resolve(self, execution_id: str, req: ReviewRequest) -> RunContext:
         """Return the cached ``RunContext`` for ``execution_id`` or create a new isolated one."""
+        should_sweep = False
         with self._lock:
             existing = self._contexts.get(execution_id)
             if existing is not None:
@@ -259,8 +340,10 @@ class ManagedContextManager:
                 return existing
 
             started = self._now()
+            if started - self._last_sweep_epoch >= 60.0:
+                should_sweep = True
             clock = plan_clock(started, self.cfg.deadline_minutes * 60.0)
-            token_box = self._make_token_box(req)
+            token_box = self._make_token_box(req, wait_until_epoch=clock.github_wait_until())
             cannot_post_reason: str | None = None
             if token_box is None and self.cfg.static_github_token is None:
                 cannot_post_reason = (
@@ -292,20 +375,34 @@ class ManagedContextManager:
             self._contexts[execution_id] = ctx
             while len(self._contexts) > self.cfg.max_cached_contexts:
                 self._contexts.popitem(last=False)
-            return ctx
+                should_sweep = True
+        if should_sweep:
+            self.sweep_stale_runs()
+        return ctx
 
 
 def _build_worker_config(cfg: ManagedWorkerConfig) -> Any:
     from mistralai import workflows
+    from pydantic import SecretStr
 
-    return workflows.WorkerConfig(deployment_name=cfg.deployment_name)
+    app_cfg = workflows.WorkflowsConfig()
+    app_cfg.worker.deployment_name = cfg.deployment_name
+    if cfg.mistral_sa_token_path:
+        app_cfg.common.mistral_sa_token_path = cfg.mistral_sa_token_path
+    elif cfg.mistral_api_key:
+        app_cfg.common.mistral_api_key = SecretStr(cfg.mistral_api_key)
+    return app_cfg
 
 
 def run_managed_worker(cfg: ManagedWorkerConfig | None = None) -> None:
     """Boot the persistent Mistral Managed Workflows worker."""
     from mistralai import workflows
 
-    from morning_star_review.webhooks import GitHubWebhookWorkflow
+    from morning_star_review.webhooks import (
+        GitHubWebhookWorkflow,
+        WebhookDefaults,
+        set_webhook_defaults_provider,
+    )
     from morning_star_review.workflow import CodeReviewWorkflow
 
     resolved = cfg or ManagedWorkerConfig.from_env()
@@ -317,7 +414,14 @@ def run_managed_worker(cfg: ManagedWorkerConfig | None = None) -> None:
     async def _serve() -> None:
         manager = ManagedContextManager(resolved)
         await manager.initialize()
-        set_managed_resolver(manager.resolve)
+        set_managed_resolver(manager.resolve, on_finish=manager.cleanup_execution)
+        set_webhook_defaults_provider(
+            lambda: WebhookDefaults(
+                bot_login=manager.bot_login,
+                deadline_minutes=resolved.deadline_minutes,
+                allow_fork_prs=resolved.allow_fork_prs,
+            )
+        )
         try:
             api_key = None
             if not resolved.mistral_sa_token_path and resolved.mistral_api_key:
@@ -328,6 +432,7 @@ def run_managed_worker(cfg: ManagedWorkerConfig | None = None) -> None:
                 config=_build_worker_config(resolved),
             )
         finally:
+            set_webhook_defaults_provider(None)
             clear_managed_resolver()
 
     asyncio.run(_serve())
