@@ -276,14 +276,18 @@ class ManagedContextManager:
         return candidate
 
     def _is_owned_run_dir(self, path: Path, *, expected_execution_id: str | None = None) -> bool:
-        if path.is_symlink() or not path.is_dir():
-            return False
-        marker = path / _RUN_OWNER_MARKER
-        if marker.is_symlink() or not marker.is_file():
-            return False
         try:
-            recorded = marker.read_text(encoding="utf-8").strip()
-        except OSError:
+            if path.is_symlink() or not path.is_dir():
+                return False
+            marker = path / _RUN_OWNER_MARKER
+            if marker.is_symlink() or not marker.is_file():
+                return False
+            with marker.open("rb") as fh:
+                raw = fh.read(513)
+            if len(raw) > 512:
+                return False
+            recorded = raw.decode("utf-8").strip()
+        except (OSError, UnicodeDecodeError):
             return False
         if not recorded:
             return False

@@ -187,6 +187,11 @@ async def test_managed_cleanup_and_stale_sweep_preserve_active_and_unrelated_dir
     unrelated_nested_dir.mkdir(parents=True, exist_ok=True)
     os.utime(unrelated_nested_dir, (now - 7200.0, now - 7200.0))
 
+    corrupt_marker_dir = mgr.runs_dir / "corrupt-marker"
+    corrupt_marker_dir.mkdir(parents=True, exist_ok=True)
+    (corrupt_marker_dir / _RUN_OWNER_MARKER).write_bytes(b"\xff\xfe\x00")
+    os.utime(corrupt_marker_dir, (now - 7200.0, now - 7200.0))
+
     expired_review_dir = mgr.runs_dir / "exec-expired"
     expired_review_dir.mkdir(parents=True, exist_ok=True)
     (expired_review_dir / _RUN_OWNER_MARKER).write_text("exec-expired\n", encoding="utf-8")
@@ -196,6 +201,7 @@ async def test_managed_cleanup_and_stale_sweep_preserve_active_and_unrelated_dir
     assert not expired_review_dir.exists()
     assert unrelated_root_dir.exists()
     assert unrelated_nested_dir.exists()
+    assert corrupt_marker_dir.exists()
 
     set_managed_resolver(mgr.resolve, on_finish=mgr.cleanup_execution)
     try:
