@@ -135,8 +135,14 @@ def report_reason(kind: str, **fields: str) -> str:
 
 def write_client(ctx: RunContext) -> GitHubHttp | None:
     """Client for writes: the App installation token only (never the read token)."""
+    from morning_star_review.core import runclock
+
     token = ctx.current_github_token()
-    return GitHubHttp(token) if token else None
+    if not token:
+        return None
+    clock = runclock.from_context(ctx)
+    wait_until = clock.github_wait_until() if clock is not None else None
+    return GitHubHttp(token, wait_until_epoch=wait_until)
 
 
 # Re-mint when less than this is left of the token's one-hour life: publishing (with

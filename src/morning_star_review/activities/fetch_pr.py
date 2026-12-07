@@ -142,6 +142,8 @@ async def fetch_pr(req: ReviewRequest) -> PrSnapshot:
         run_dir = ctx.run_dir
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         mark_started(run_dir)
+        if ctx.token_box is not None and not ctx.token_box.is_valid():
+            await ctx.token_box.ensure_fresh()
         async with read_client(ctx) as gh:
             snap = await build_snapshot(req, ctx, gh, run_dir)
         check_payload_budget(snap)

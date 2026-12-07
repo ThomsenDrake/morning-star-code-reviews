@@ -243,3 +243,52 @@ async def test_publish_posts_idempotent_thread_qa_replies(tmp_path: Any) -> None
             c for c in fake.review_comments if c.get("in_reply_to_id") == root["id"]
         ]
         assert len(qa_replies_after) == 1
+
+
+async def test_build_snapshot_collects_inline_dismiss_commands(tmp_path: Any) -> None:
+    from morning_star_review.core.contract import PriorState
+    from morning_star_review.github.fetch import build_snapshot
+    from morning_star_review.github.state import SUMMARY_MARKER, encode_state
+
+    fake = FakeGitHub()
+    fake.collaborators["alice"] = "write"
+    root = fake.add_review_comment("src/app.py", 14, f"**High · bug**\n\n{finding_marker(FID)}")
+    prior = PriorState(
+        version=1,
+        tool_version="0.6.0",
+        head_sha=fake.pr["head"]["sha"],
+        merge_base_sha=fake.pr["base"]["sha"],
+        verdict="findings",
+        complete=True,
+        config_hash="0" * 64,
+        reviewed_at="2026-11-24T10:00:00Z",
+        findings=[
+            PriorFinding(
+                id=FID,
+                severity="high",
+                category="correctness",
+                path="src/app.py",
+                line=14,
+                title="Off-by-one",
+                evidence="end = start + size + 1",
+                explanation="Inclusive upper bound.",
+                comment_id=root["id"],
+                state="open",
+            )
+        ],
+    )
+    fake.add_issue_comment(
+        f"{SUMMARY_MARKER}\n\nSummary\n\n{encode_state(prior)}",
+    )
+    fake.add_review_comment(
+        "src/app.py",
+        14,
+        f"/msreview dismiss {FID} intentional inclusive bound",
+        login="alice",
+        in_reply_to=root["id"],
+    )
+    req = make_req(refresh=True)
+    ctx = make_ctx(tmp_path)
+    async with GitHubHttp("tok", transport=fake.transport) as gh:
+        snap = await build_snapshot(req, ctx, gh, tmp_path)
+    assert any(d.id == FID and d.by == "alice" for d in snap.dismiss_commands)

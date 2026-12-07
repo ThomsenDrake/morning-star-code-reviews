@@ -180,6 +180,16 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--check", action="store_true", help="only check the installation")
     app = sub.add_parser("app-check", help="is the GitHub App installed on a repository?")
     app.add_argument("repo", help="owner/repo")
+    sub.add_parser(
+        "mcp",
+        help="run a stdio JSON-RPC 2.0 MCP server for coding agents "
+        "(review_local_diff, get_pr_findings, dismiss_finding)",
+    )
+    sub.add_parser(
+        "worker",
+        help="run the persistent Mistral Managed Workflows worker "
+        "(CodeReviewWorkflow + GitHubWebhookWorkflow)",
+    )
     _add_enable_commands(sub)
     return parser
 
@@ -1057,6 +1067,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_setup(source=args.source, force=args.force, check=args.check)
         if args.command == "app-check":
             return cmd_app_check(args.repo)
+        if args.command == "mcp":
+            from morning_star_review.mcp_server import run_stdio_server
+
+            return run_stdio_server()
+        if args.command == "worker":
+            from morning_star_review.managed_worker import run_managed_worker
+
+            run_managed_worker()
+            return 0
         if args.command in ENABLE_COMMANDS:
             from morning_star_review.enable import run_command
 

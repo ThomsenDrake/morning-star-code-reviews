@@ -17,7 +17,11 @@ from morning_star_review.core.contract import FailureInput, PrSnapshot, ReviewOu
 from morning_star_review.core.guard import guard
 from morning_star_review.core.jsonio import write_model
 from morning_star_review.core.redact import redact
-from morning_star_review.core.runctx import RunContext
+from morning_star_review.core.runctx import (
+    RunContext,
+    finish_managed_execution,
+    is_managed_mode,
+)
 from morning_star_review.core.seal import verify
 from morning_star_review.github.publish import fresh_write_client, write_failure_header
 
@@ -71,7 +75,10 @@ async def report_failure(inp: FailureInput) -> ReviewOutcome:
     # for in-process callers): an unverified snapshot is dropped, not trusted.
     if inp.snap is not None and not verify(inp.snap, ctx):
         inp = inp.model_copy(update={"snap": None})
-    return await record_failure(inp, ctx)
+    outcome = await record_failure(inp, ctx)
+    if is_managed_mode():
+        finish_managed_execution(ctx.execution_id)
+    return outcome
 
 
 async def record_failure(inp: FailureInput, ctx: RunContext) -> ReviewOutcome:

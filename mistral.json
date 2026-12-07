@@ -1,0 +1,17 @@
+{
+  "name": "msreview-worker",
+  "region": "nl-north-1",
+  "dockerfile": "Dockerfile.worker",
+  "workflows": [
+    "morning-star-code-review",
+    "msreview-github-webhook"
+  ],
+  "env": {
+    "DEPLOYMENT_NAME": "msreview-worker",
+    "MSREVIEW_RUN_ROOT": "/tmp/msreview-runs",
+    "MSREVIEW_DEADLINE_MINUTES": "25",
+    "MSREVIEW_APP_CLIENT_ID": "secret:workspace:MSREVIEW_APP_CLIENT_ID",
+    "MSREVIEW_APP_PRIVATE_KEY": "secret:workspace:MSREVIEW_APP_PRIVATE_KEY",
+    "MSREVIEW_WEBHOOK_SECRET": "secret:workspace:MSREVIEW_WEBHOOK_SECRET"
+  }
+}

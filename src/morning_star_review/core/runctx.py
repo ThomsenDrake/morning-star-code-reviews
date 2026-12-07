@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -17,21 +18,41 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
-from morning_star_review.core.contract import Mode
+from morning_star_review.core.contract import Mode, ReviewRequest
 from morning_star_review.core.errors import MsreviewNoRunContext
 
 __all__ = [
     "MIN_SEAL_KEY_BYTES",
+    "ManagedContextResolver",
+    "ManagedFinishCallback",
     "RunContext",
     "TokenBox",
+    "clear_managed_resolver",
     "clear_run_context",
+    "finish_managed_execution",
+    "is_managed_mode",
+    "read_sa_token",
+    "resolve_run_context",
     "run_context",
+    "set_managed_resolver",
     "set_run_context",
 ]
 
 MIN_SEAL_KEY_BYTES = 32
 
 log = logging.getLogger(__name__)
+
+
+def read_sa_token(path: str | Path | None = None) -> str | None:
+    """Read a rotating Mistral service-account token from disk if present."""
+    raw = str(path) if path is not None else os.environ.get("MISTRAL_SA_TOKEN_PATH", "")
+    if not raw.strip():
+        return None
+    try:
+        token = Path(raw).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token or None
 
 
 @dataclass(eq=False)
@@ -131,8 +152,10 @@ class RunContext:
     hard_epoch: float | None = None
     # CI deferred publish: publish/report_failure write a plan instead of posting.
     defer_publish: bool = False
-    # Refreshable GitHub token (CLI re-mint); None = ``github_token`` as is.
+    # Refreshable GitHub token (CLI re-mint or managed worker); None = ``github_token`` as is.
     token_box: TokenBox | None = field(default=None, repr=False, compare=False)
+    # Rotating service-account token path injected by Mistral Managed Workflows.
+    mistral_sa_token_path: str | None = None
 
     def __post_init__(self) -> None:
         if len(self.seal_key) < MIN_SEAL_KEY_BYTES:
@@ -164,9 +187,22 @@ class RunContext:
             return self.token_box.token or None
         return self.github_token
 
+    def current_mistral_token(self) -> str:
+        """The current Mistral credential, preferring a rotating SA token file when configured."""
+        if self.mistral_sa_token_path:
+            rotated = read_sa_token(self.mistral_sa_token_path)
+            if rotated:
+                return rotated
+        return self.mistral_api_key
+
     def secrets(self) -> list[str]:
         """Secret strings to pass to ``redact`` as ``extra_secrets``."""
-        values = [self.github_token, self.read_token, self.mistral_api_key]
+        values: list[str | None] = [
+            self.github_token,
+            self.read_token,
+            self.mistral_api_key,
+            self.current_mistral_token(),
+        ]
         if self.token_box is not None:
             values.extend(self.token_box.history)
             values.append(self.token_box.token)
@@ -177,8 +213,13 @@ class RunContext:
         return out
 
 
+ManagedContextResolver = Callable[[str, ReviewRequest], RunContext]
+ManagedFinishCallback = Callable[[str], None]
+
 _lock = threading.Lock()
 _current: RunContext | None = None
+_managed_resolver: ManagedContextResolver | None = None
+_managed_finish: ManagedFinishCallback | None = None
 
 
 def set_run_context(ctx: RunContext) -> None:
@@ -195,6 +236,42 @@ def set_run_context(ctx: RunContext) -> None:
         _current = ctx
 
 
+def set_managed_resolver(
+    resolver: ManagedContextResolver | None,
+    *,
+    on_finish: ManagedFinishCallback | None = None,
+) -> None:
+    """Install or clear the per-execution context resolver used by persistent managed workers."""
+    global _managed_resolver, _managed_finish
+    with _lock:
+        _managed_resolver = resolver
+        _managed_finish = on_finish if resolver is not None else None
+
+
+def clear_managed_resolver() -> None:
+    """Clear the managed worker context resolver."""
+    set_managed_resolver(None)
+
+
+def is_managed_mode() -> bool:
+    """True when running under a persistent managed worker (no single-run pin installed)."""
+    with _lock:
+        return _current is None and _managed_resolver is not None
+
+
+def finish_managed_execution(execution_id: str) -> None:
+    """Notify the managed worker that ``execution_id`` reached a terminal state."""
+    with _lock:
+        if _current is not None:
+            return
+        cb = _managed_finish
+    if cb is not None:
+        try:
+            cb(execution_id)
+        except Exception as exc:
+            log.warning("managed execution cleanup failed: %s", type(exc).__name__)
+
+
 def run_context() -> RunContext:
     """The current context; raises ``MsreviewNoRunContext`` when none is set."""
     ctx = _current
@@ -203,8 +280,24 @@ def run_context() -> RunContext:
     return ctx
 
 
+def resolve_run_context(
+    execution_id: str | None = None, req: ReviewRequest | None = None
+) -> RunContext:
+    """Return the pinned single-run context or resolve one dynamically in managed worker mode."""
+    with _lock:
+        ctx = _current
+        resolver = _managed_resolver
+    if ctx is not None:
+        return ctx
+    if resolver is not None and execution_id and req is not None:
+        return resolver(execution_id, req)
+    raise MsreviewNoRunContext("no run context is set in this process")
+
+
 def clear_run_context() -> None:
-    """Forget the context (driver shutdown and tests)."""
-    global _current
+    """Forget the context and managed resolver (driver shutdown and tests)."""
+    global _current, _managed_resolver, _managed_finish
     with _lock:
         _current = None
+        _managed_resolver = None
+        _managed_finish = None

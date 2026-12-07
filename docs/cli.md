@@ -477,6 +477,29 @@ runs through your shell and must finish within 60 seconds. Its output, without l
 and trailing whitespace, is the secret. The output is never logged, and error messages
 show neither the command nor its output.
 
+### `msreview mcp`
+
+```
+msreview mcp
+```
+
+Runs a stdio JSON-RPC 2.0 MCP server for coding agents exposing three tools:
+
+- `review_local_diff` — review uncommitted changes, staged changes, or `<base>..HEAD` and
+  return structured JSON findings.
+- `get_pr_findings` — read open/closed findings and remembered rules from a PR's Morning
+  Star summary comment.
+- `dismiss_finding` — post `/msreview dismiss <id> <reason> [--remember <rule>]` on a PR.
+
+### `msreview worker`
+
+```
+msreview worker
+```
+
+Runs the persistent Mistral Managed Workflows worker serving `morning-star-code-review`
+and `msreview-github-webhook`. See [docs/managed-deployment.md](managed-deployment.md).
+
 ## Exit codes
 
 ### `msreview review`

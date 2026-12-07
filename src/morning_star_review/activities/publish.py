@@ -17,7 +17,11 @@ from morning_star_review.activities.common import activity_errors
 from morning_star_review.core.contract import PublishInput, ReviewOutcome
 from morning_star_review.core.guard import guard
 from morning_star_review.core.jsonio import write_model
-from morning_star_review.core.runctx import RunContext
+from morning_star_review.core.runctx import (
+    RunContext,
+    finish_managed_execution,
+    is_managed_mode,
+)
 from morning_star_review.github import publish as gh_publish
 
 __all__ = ["DEFERRED_REASON", "OUTCOME_JSON", "publish"]
@@ -57,6 +61,8 @@ async def publish(inp: PublishInput) -> ReviewOutcome:
                 async with gh:
                     outcome = await gh_publish.publish(inp.req, inp.snap, inp.final, ctx, gh)
         write_model(Path(inp.snap.run_dir) / OUTCOME_JSON, outcome)
+        if is_managed_mode():
+            finish_managed_execution(ctx.execution_id)
         return outcome
 
 
