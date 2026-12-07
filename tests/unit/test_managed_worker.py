@@ -30,6 +30,7 @@ from morning_star_review.core.seal import request_digest
 from morning_star_review.github.fetch import read_client
 from morning_star_review.github.publish import write_client
 from morning_star_review.managed_worker import (
+    _RUN_OWNER_MARKER,
     ManagedContextManager,
     ManagedWorkerConfig,
     _build_worker_config,
@@ -139,6 +140,12 @@ def test_managed_config_from_env_parses_pem_and_clamps_deadline(tmp_path: Path) 
     clock = runclock.plan_clock(1000.0, too_short.deadline_minutes * 60.0)
     assert clock.limits("explore", verify=True).stop_epoch > 1000.0
 
+    for bad_root in ("   ", "/", ".", ".."):
+        with pytest.raises(ValueError):
+            ManagedWorkerConfig.from_env({"MSREVIEW_RUN_ROOT": bad_root})
+        with pytest.raises(ValueError):
+            ManagedWorkerConfig(run_root=bad_root)
+
 
 def test_build_worker_config_resolves_with_pinned_workflows_sdk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -158,7 +165,10 @@ def test_build_worker_config_resolves_with_pinned_workflows_sdk(
     assert resolved.common.mistral_sa_token_path == str(sa_file)
 
 
-def test_managed_cleanup_and_stale_sweep_preserve_active_runs(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_managed_cleanup_and_stale_sweep_preserve_active_and_unrelated_dirs(
+    tmp_path: Path,
+) -> None:
     now = 10_000.0
     cfg = ManagedWorkerConfig(
         run_root=str(tmp_path),
@@ -168,25 +178,41 @@ def test_managed_cleanup_and_stale_sweep_preserve_active_runs(tmp_path: Path) ->
         deadline_minutes=25.0,
     )
     mgr = ManagedContextManager(cfg, on_worker=False, now_fn=lambda: now)
+
+    unrelated_root_dir = tmp_path / "other-job-artifacts"
+    unrelated_root_dir.mkdir(parents=True, exist_ok=True)
+    os.utime(unrelated_root_dir, (now - 7200.0, now - 7200.0))
+
+    unrelated_nested_dir = mgr.runs_dir / "foreign-unmarked"
+    unrelated_nested_dir.mkdir(parents=True, exist_ok=True)
+    os.utime(unrelated_nested_dir, (now - 7200.0, now - 7200.0))
+
+    expired_review_dir = mgr.runs_dir / "exec-expired"
+    expired_review_dir.mkdir(parents=True, exist_ok=True)
+    (expired_review_dir / _RUN_OWNER_MARKER).write_text("exec-expired\n", encoding="utf-8")
+    os.utime(expired_review_dir, (now - 7200.0, now - 7200.0))
+
+    await mgr.initialize()
+    assert not expired_review_dir.exists()
+    assert unrelated_root_dir.exists()
+    assert unrelated_nested_dir.exists()
+
     set_managed_resolver(mgr.resolve, on_finish=mgr.cleanup_execution)
     try:
         active_ctx = mgr.resolve("exec-active", _sample_req(1))
         done_ctx = mgr.resolve("exec-done", _sample_req(2))
-        active_ctx.run_dir.mkdir(parents=True, exist_ok=True)
-        done_ctx.run_dir.mkdir(parents=True, exist_ok=True)
-
-        stale_dir = tmp_path / "exec-orphan"
-        stale_dir.mkdir(parents=True, exist_ok=True)
-        os.utime(stale_dir, (now - 7200.0, now - 7200.0))
+        assert (active_ctx.run_dir / _RUN_OWNER_MARKER).is_file()
+        assert (done_ctx.run_dir / _RUN_OWNER_MARKER).is_file()
 
         finish_managed_execution("exec-done")
         assert not done_ctx.run_dir.exists()
         assert active_ctx.run_dir.exists()
 
         removed = mgr.sweep_stale_runs()
-        assert removed == 1
-        assert not stale_dir.exists()
+        assert removed == 0
         assert active_ctx.run_dir.exists()
+        assert unrelated_root_dir.exists()
+        assert unrelated_nested_dir.exists()
     finally:
         clear_run_context()
 

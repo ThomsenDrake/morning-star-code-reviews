@@ -64,6 +64,8 @@ __all__ = [
 
 DEFAULT_DEPLOYMENT_NAME = "msreview-worker"
 DEFAULT_RUN_ROOT = str(Path(tempfile.gettempdir()) / "msreview-runs")
+_MANAGED_RUNS_SUBDIR = "msreview-executions"
+_RUN_OWNER_MARKER = ".msreview-managed-run"
 _DEFAULT_DEADLINE_MINUTES = 25.0
 _MAX_CACHED_CONTEXTS = 512
 
@@ -104,6 +106,16 @@ class ManagedWorkerConfig:
     telemetry: bool = False
     max_cached_contexts: int = _MAX_CACHED_CONTEXTS
 
+    def __post_init__(self) -> None:
+        raw = self.run_root.strip()
+        if not raw or raw != self.run_root:
+            raise ValueError("run_root must be a non-empty path without surrounding whitespace")
+        if raw in {".", ".."}:
+            raise ValueError("run_root must not be '.' or '..'")
+        resolved = Path(raw).resolve()
+        if resolved == resolved.parent:
+            raise ValueError(f"run_root must not be a filesystem root: {resolved}")
+
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> ManagedWorkerConfig:
         source = env if env is not None else dict(os.environ)
@@ -133,10 +145,17 @@ class ManagedWorkerConfig:
         except ValueError:
             deadline = _DEFAULT_DEADLINE_MINUTES
         deadline = max(float(MIN_DEADLINE_MINUTES), min(float(MAX_DEADLINE_MINUTES), deadline))
+        if "MSREVIEW_RUN_ROOT" in source and source["MSREVIEW_RUN_ROOT"] != "":
+            run_root = source["MSREVIEW_RUN_ROOT"].strip()
+            if not run_root:
+                raise ValueError("MSREVIEW_RUN_ROOT must not be blank")
+        else:
+            run_root = DEFAULT_RUN_ROOT
         return cls(
-            deployment_name=(source.get("DEPLOYMENT_NAME") or DEFAULT_DEPLOYMENT_NAME).strip(),
-            run_root=(source.get("MSREVIEW_RUN_ROOT") or DEFAULT_RUN_ROOT).strip(),
-            agent_python=(source.get("MSREVIEW_AGENT_PYTHON") or sys.executable).strip(),
+            deployment_name=(source.get("DEPLOYMENT_NAME") or "").strip()
+            or DEFAULT_DEPLOYMENT_NAME,
+            run_root=run_root,
+            agent_python=(source.get("MSREVIEW_AGENT_PYTHON") or "").strip() or sys.executable,
             app_client_id=client_id,
             app_private_key_pem=pem,
             static_github_token=static_gh,
@@ -216,6 +235,7 @@ class ManagedContextManager:
         self._on_worker = on_worker
         self._now = now_fn
         self._bot_login = cfg.bot_login
+        self._runs_dir = Path(cfg.run_root).resolve() / _MANAGED_RUNS_SUBDIR
         self._lock = threading.Lock()
         self._contexts: OrderedDict[str, RunContext] = OrderedDict()
         self._last_sweep_epoch: float = 0.0
@@ -224,9 +244,13 @@ class ManagedContextManager:
     def bot_login(self) -> str | None:
         return self._bot_login
 
+    @property
+    def runs_dir(self) -> Path:
+        return self._runs_dir
+
     async def initialize(self) -> None:
         """Discover the GitHub App bot login once at worker startup and sweep stale runs."""
-        Path(self.cfg.run_root).mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._runs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.sweep_stale_runs()
         client_id = self.cfg.app_client_id
         pem = self.cfg.app_private_key_pem
@@ -244,23 +268,35 @@ class ManagedContextManager:
             or execution_id in (".", "..")
         ):
             return None
-        root = Path(self.cfg.run_root).resolve()
-        candidate = (root / execution_id).resolve()
-        if candidate.parent != root:
+        candidate = (self._runs_dir / execution_id).resolve()
+        if candidate.parent != self._runs_dir:
             return None
         return candidate
 
+    def _is_owned_run_dir(self, path: Path) -> bool:
+        return path.is_dir() and not path.is_symlink() and (path / _RUN_OWNER_MARKER).is_file()
+
+    def _allocate_run_dir(self, execution_id: str) -> None:
+        target = self._safe_run_dir(execution_id)
+        if target is None:
+            return
+        self._runs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        marker = target / _RUN_OWNER_MARKER
+        if not marker.exists():
+            marker.write_text(f"{execution_id}\n", encoding="utf-8")
+
     def cleanup_execution(self, execution_id: str) -> None:
-        """Drop ``execution_id`` from the cache and delete its scratch directory."""
+        """Drop ``execution_id`` from the cache and delete its worker-owned scratch directory."""
         with self._lock:
             self._contexts.pop(execution_id, None)
         target = self._safe_run_dir(execution_id)
-        if target is not None and target.exists():
+        if target is not None and self._is_owned_run_dir(target):
             shutil.rmtree(target, ignore_errors=True)
 
     def sweep_stale_runs(self, *, retention_s: float | None = None) -> int:
-        """Remove expired run directories while never deleting active executions."""
-        root = Path(self.cfg.run_root)
+        """Remove expired worker-owned run directories, preserving active and foreign dirs."""
+        root = self._runs_dir
         if not root.exists():
             return 0
         now = self._now()
@@ -287,7 +323,7 @@ class ManagedContextManager:
         except OSError:
             return 0
         for entry in entries:
-            if not entry.is_dir() or entry.name in active_ids:
+            if entry.name in active_ids or not self._is_owned_run_dir(entry):
                 continue
             try:
                 mtime = entry.stat().st_mtime
@@ -351,11 +387,12 @@ class ManagedContextManager:
                     "(set MSREVIEW_APP_CLIENT_ID + MSREVIEW_APP_PRIVATE_KEY or GITHUB_TOKEN)"
                 )
 
+            self._allocate_run_dir(execution_id)
             ctx = RunContext(
                 execution_id=execution_id,
                 request_sha256=request_digest(req),
                 seal_key=self._derive_seal_key(execution_id),
-                run_root=self.cfg.run_root,
+                run_root=str(self._runs_dir),
                 mode=req.mode,
                 on_worker=self._on_worker,
                 github_token=self.cfg.static_github_token if token_box is None else None,

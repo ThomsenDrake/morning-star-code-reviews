@@ -8,11 +8,14 @@ import json
 from typing import Any
 
 import pytest
+from mistralai.workflows import get_workflow_definition
 
 from morning_star_review.core.config import resolve as resolve_config
 from morning_star_review.core.contract import OperatorPolicy, ReviewOutcome, ReviewRequest
 from morning_star_review.github.fetch import decide_skip
 from morning_star_review.webhooks import (
+    WEBHOOK_EXECUTION_TIMEOUT,
+    GitHubWebhookWorkflow,
     WebhookDefaults,
     WebhookEvent,
     dispatch_webhook_event,
@@ -21,6 +24,7 @@ from morning_star_review.webhooks import (
     set_webhook_defaults_provider,
     verify_github_signature,
 )
+from morning_star_review.workflow import CodeReviewWorkflow
 
 HEAD_SHA = "a" * 40
 
@@ -36,11 +40,14 @@ def _pr_payload(
     draft: bool = False,
     fork: bool = False,
     author_association: str = "OWNER",
+    author_login: str = "alice",
+    fork_owner_login: str | None = None,
 ) -> dict[str, Any]:
+    head_owner = fork_owner_login or ("external" if fork else "acme")
     head_repo = (
-        {"id": 202, "full_name": "external/widget"}
+        {"id": 202, "full_name": f"{head_owner}/widget", "owner": {"login": head_owner}}
         if fork
-        else {"id": 101, "full_name": "acme/widget"}
+        else {"id": 101, "full_name": "acme/widget", "owner": {"login": "acme"}}
     )
     return {
         "action": action,
@@ -51,9 +58,10 @@ def _pr_payload(
             "state": state,
             "draft": draft,
             "author_association": author_association,
+            "user": {"login": author_login},
             "html_url": "https://github.com/acme/widget/pull/12",
             "head": {"sha": HEAD_SHA, "repo": head_repo},
-            "base": {"repo": {"id": 101, "full_name": "acme/widget"}},
+            "base": {"repo": {"id": 101, "full_name": "acme/widget", "owner": {"login": "acme"}}},
         },
     }
 
@@ -145,18 +153,44 @@ def test_parse_pull_request_events() -> None:
     d_closed = parse_github_webhook("pull_request", _pr_payload(action="closed", state="closed"))
     assert d_closed.action == "ignored"
 
-    d_untrusted_fork = parse_github_webhook(
-        "pull_request",
-        _pr_payload(action="opened", fork=True, author_association="FIRST_TIME_CONTRIBUTOR"),
-    )
-    assert d_untrusted_fork.action == "ignored"
-    assert d_untrusted_fork.reason == "fork_pr_requires_approval"
+    for assoc in ("FIRST_TIME_CONTRIBUTOR", "MEMBER", "COLLABORATOR"):
+        d_untrusted_fork = parse_github_webhook(
+            "pull_request",
+            _pr_payload(
+                action="opened",
+                fork=True,
+                author_association=assoc,
+                author_login="alice",
+                fork_owner_login="alice",
+            ),
+        )
+        assert d_untrusted_fork.action == "ignored"
+        assert d_untrusted_fork.reason == "fork_pr_requires_approval"
 
-    d_trusted_fork = parse_github_webhook(
+    d_owner_other_fork = parse_github_webhook(
         "pull_request",
-        _pr_payload(action="opened", fork=True, author_association="COLLABORATOR"),
+        _pr_payload(
+            action="opened",
+            fork=True,
+            author_association="OWNER",
+            author_login="owner-user",
+            fork_owner_login="someone-else",
+        ),
     )
-    assert d_trusted_fork.action == "dispatch"
+    assert d_owner_other_fork.action == "ignored"
+    assert d_owner_other_fork.reason == "fork_pr_requires_approval"
+
+    d_owner_own_fork = parse_github_webhook(
+        "pull_request",
+        _pr_payload(
+            action="opened",
+            fork=True,
+            author_association="OWNER",
+            author_login="owner-user",
+            fork_owner_login="owner-user",
+        ),
+    )
+    assert d_owner_own_fork.action == "dispatch"
 
     d_opt_in_fork = parse_github_webhook(
         "pull_request",
@@ -164,6 +198,13 @@ def test_parse_pull_request_events() -> None:
         allow_fork_prs=True,
     )
     assert d_opt_in_fork.action == "dispatch"
+
+
+def test_webhook_workflow_execution_timeout_exceeds_child_timeout() -> None:
+    webhook_def = get_workflow_definition(GitHubWebhookWorkflow)
+    review_def = get_workflow_definition(CodeReviewWorkflow)
+    assert webhook_def.execution_timeout == WEBHOOK_EXECUTION_TIMEOUT
+    assert webhook_def.execution_timeout > review_def.execution_timeout
 
 
 def test_parse_issue_comment_commands() -> None:

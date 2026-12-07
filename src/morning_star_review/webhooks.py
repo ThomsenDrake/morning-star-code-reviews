@@ -42,6 +42,7 @@ with workflows.workflow.unsafe.imports_passed_through():
     )
 
 __all__ = [
+    "WEBHOOK_EXECUTION_TIMEOUT",
     "WEBHOOK_WF_NAME",
     "GitHubWebhookWorkflow",
     "WebhookDecision",
@@ -58,9 +59,10 @@ __all__ = [
 ]
 
 WEBHOOK_WF_NAME = "msreview-github-webhook"
+WEBHOOK_EXECUTION_TIMEOUT: timedelta = EXECUTION_TIMEOUT + timedelta(minutes=10)
 
 _PR_TRIGGER_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
-_TRUSTED_FORK_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_TRUSTED_FORK_ASSOCIATIONS = frozenset({"OWNER"})
 _SAFE_SLUG = re.compile(r"[^a-z0-9-]+")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _CHILD_TIMEOUT_MARGIN_MIN = 5.0
@@ -237,6 +239,22 @@ def _is_fork_pr(pr: Mapping[str, Any]) -> bool:
     return bool(head_full and base_full and head_full != base_full)
 
 
+def _is_author_owned_fork(pr: Mapping[str, Any]) -> bool:
+    raw_user = pr.get("user")
+    raw_head = pr.get("head")
+    if not isinstance(raw_user, dict) or not isinstance(raw_head, dict):
+        return False
+    raw_head_repo = raw_head.get("repo")
+    if not isinstance(raw_head_repo, dict):
+        return False
+    raw_owner = raw_head_repo.get("owner")
+    if not isinstance(raw_owner, dict):
+        return False
+    author = str(raw_user.get("login") or "").strip().lower()
+    repo_owner = str(raw_owner.get("login") or "").strip().lower()
+    return bool(author and repo_owner and author == repo_owner)
+
+
 def parse_github_webhook(
     event_name: str,
     payload: Mapping[str, Any],
@@ -271,12 +289,12 @@ def parse_github_webhook(
         if str(pr.get("state") or "").lower() != "open":
             return WebhookDecision(action="ignored", reason="pr_not_open")
         author_assoc = str(pr.get("author_association") or "").strip().upper()
-        if (
-            _is_fork_pr(pr)
-            and not allow_fork_prs
-            and author_assoc not in _TRUSTED_FORK_ASSOCIATIONS
-        ):
-            return WebhookDecision(action="ignored", reason="fork_pr_requires_approval")
+        if _is_fork_pr(pr) and not allow_fork_prs:
+            trusted_own_fork = author_assoc in _TRUSTED_FORK_ASSOCIATIONS and _is_author_owned_fork(
+                pr
+            )
+            if not trusted_own_fork:
+                return WebhookDecision(action="ignored", reason="fork_pr_requires_approval")
         number = int(pr.get("number") or payload.get("number") or 0)
         resolved = _canonical_pr_info(str(pr.get("html_url") or ""), repo_full, number)
         if resolved is None:
@@ -545,7 +563,10 @@ async def dispatch_webhook_event(event: WebhookEvent) -> WebhookResult:
     )
 
 
-@workflows.workflow.define(name=WEBHOOK_WF_NAME)
+@workflows.workflow.define(
+    name=WEBHOOK_WF_NAME,
+    execution_timeout=WEBHOOK_EXECUTION_TIMEOUT,
+)
 class GitHubWebhookWorkflow:
     """Mistral Workflow entrypoint for GitHub webhook deliveries."""
 
