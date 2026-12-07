@@ -17,7 +17,7 @@ from morning_star_review.core.errors import (
     MsreviewSealInvalid,
     for_activity,
 )
-from morning_star_review.core.runctx import RunContext, run_context
+from morning_star_review.core.runctx import RunContext, resolve_run_context
 from morning_star_review.core.seal import request_digest, verify
 
 __all__ = ["guard", "heartbeat", "in_activity"]
@@ -40,11 +40,12 @@ def _current_workflow_id() -> str | None:
 
 
 def _check(req: ReviewRequest, sealed: tuple[Sealed | None, ...]) -> RunContext:
-    ctx = run_context()
+    wf_id = _current_workflow_id() if in_activity() else None
+    ctx = resolve_run_context(wf_id, req)
     if ctx.on_worker:
         if not in_activity():
             raise MsreviewPinRejected("guard called outside an activity on a worker")
-        if _current_workflow_id() != ctx.execution_id:
+        if wf_id != ctx.execution_id:
             raise MsreviewForeignTask("task belongs to a different execution")
     if request_digest(req) != ctx.request_sha256:
         raise MsreviewPinRejected("request does not match the pinned request")

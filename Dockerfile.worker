@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+
+FROM ghcr.io/astral-sh/uv:0.11.16 AS uv
+
+FROM python:3.12-slim AS builder
+
+COPY --from=uv /uv /uvx /bin/
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock README.md LICENSE NOTICE ./
+COPY src ./src
+
+RUN uv sync --frozen --no-dev
+
+FROM python:3.12-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1001 msreview \
+    && useradd --uid 1001 --gid 1001 --create-home --shell /bin/sh msreview \
+    && mkdir -p /tmp/msreview-runs \
+    && chown 1001:1001 /tmp/msreview-runs
+
+WORKDIR /app
+
+COPY --from=builder --chown=1001:1001 /app/.venv /app/.venv
+COPY --from=builder --chown=1001:1001 /app/src /app/src
+
+ENV PATH="/app/.venv/bin:${PATH}" \
+    PYTHONUNBUFFERED=1 \
+    MSREVIEW_RUN_ROOT="/tmp/msreview-runs" \
+    DEPLOYMENT_NAME="msreview-worker"
+
+USER 1001:1001
+
+CMD ["/app/.venv/bin/python", "-m", "morning_star_review.managed_worker"]

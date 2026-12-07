@@ -390,13 +390,56 @@ def classify_exception(exc: BaseException) -> CompletionError:
     return CompletionError("completion_failed", f"{type(exc).__name__}: {exc}", retryable=False)
 
 
+def _read_sa_token(path: str | None) -> str | None:
+    if not path:
+        return None
+    try:
+        from pathlib import Path
+
+        token = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token or None
+
+
 class MistralChatBackend:
     """Production completion backend backed by ``mistralai.client.Mistral``."""
 
-    def __init__(self, api_key: str | None = None, *, sdk_retry: bool = True) -> None:
-        key = api_key if api_key is not None else os.environ.get("MISTRAL_API_KEY", "")
-        self._client = Mistral(api_key=key)
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        sdk_retry: bool = True,
+        sa_token_path: str | None = None,
+    ) -> None:
+        self._explicit_api_key = api_key
+        self._sa_token_path = (
+            sa_token_path if sa_token_path is not None else os.environ.get("MISTRAL_SA_TOKEN_PATH")
+        )
+        self._active_key = self._resolve_key()
+        self._client = Mistral(api_key=self._active_key)
         self._retry = ratelimit.sdk_retry_config() if sdk_retry else None
+
+    def _resolve_key(self) -> str:
+        if self._sa_token_path:
+            rotated = _read_sa_token(self._sa_token_path)
+            if rotated:
+                return rotated
+        if self._explicit_api_key is not None:
+            return self._explicit_api_key
+        return os.environ.get("MISTRAL_API_KEY", "")
+
+    async def _ensure_client(self) -> Mistral:
+        key = self._resolve_key()
+        if key != self._active_key:
+            old = self._client
+            self._active_key = key
+            self._client = Mistral(api_key=key)
+            close = getattr(old, "__aexit__", None)
+            if callable(close):
+                with contextlib.suppress(Exception):
+                    await close(None, None, None)
+        return self._client
 
     async def complete(
         self,
@@ -427,8 +470,9 @@ class MistralChatBackend:
             kwargs["prompt_cache_key"] = prompt_cache_key
         if self._retry is not None:
             kwargs["retries"] = self._retry
+        client = await self._ensure_client()
         try:
-            response = await self._client.chat.complete_async(**kwargs)
+            response = await client.chat.complete_async(**kwargs)
         except Exception as exc:
             raise classify_exception(exc) from None
         return extract_reply(response)

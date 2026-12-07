@@ -174,7 +174,7 @@ def prepare_sync(req: ReviewRequest, snap: PrSnapshot, ctx: RunContext) -> Prepa
     run_dir = require_dir(snap.run_dir)
     cfg = snap.config
     repo_dir = str(run_dir / REPO_DIR)
-    token = ctx.github_token or ctx.read_token
+    token = ctx.current_github_token() or ctx.read_token
     prior = snap.prior
     checkout(
         CheckoutSpec(
@@ -322,6 +322,8 @@ async def prepare(inp: PrepareInput) -> Prepared:
     """Checkout, pre-pass, anchors, scope and the explorer prompt."""
     ctx = guard(inp.req, inp.snap)
     with activity_errors():
+        if ctx.token_box is not None and not ctx.token_box.is_valid():
+            await ctx.token_box.ensure_fresh()
         prep = await blocking(lambda: prepare_sync(inp.req, inp.snap, ctx), {"stage": "prepare"})
         # Explore, verify and finalize carry both; keep their inputs under the limit.
         check_payload_budget(inp.snap, prep)

@@ -78,7 +78,7 @@ ConfigSource = Literal["base_file", "default", "invalid_fell_back"]
 
 def read_client(ctx: RunContext) -> GitHubHttp:
     """Client for the reads of ``fetch_pr``: the App token, else the read-only token."""
-    return GitHubHttp(ctx.github_token or ctx.read_token)
+    return GitHubHttp(ctx.current_github_token() or ctx.read_token)
 
 
 def _repo_path(owner: str, repo: str) -> str:
@@ -303,7 +303,7 @@ def _cannot_post_reason(req: ReviewRequest, ctx: RunContext) -> str | None:
         return report_reason("post_never")
     if ctx.cannot_post_reason:
         return ctx.cannot_post_reason[:500]
-    if ctx.github_token is None:
+    if ctx.current_github_token() is None:
         return report_reason("no_credentials")
     if not ctx.bot_login:
         # Without our bot login, earlier comments cannot be recognised and a retry
