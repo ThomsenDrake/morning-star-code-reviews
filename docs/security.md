@@ -172,7 +172,7 @@ workflows are often dangerous. The template follows these rules:
 - **The workflow file comes from the base branch.** On `pull_request_target`, a PR
   cannot change the workflow that reviews it.
 - **Pin the action by commit.** Both example workflows refer to the action by a release
-  tag (`@v0.3.0`), with a comment that asks you to pin it. Replace the tag with the full
+  tag (`@v1.0.0`), with a comment that asks you to pin it. Replace the tag with the full
   commit SHA of the release that you reviewed: a tag can be moved to other code, but a
   commit SHA always names the same code. `msreview enable` and `msreview update` write
   the commit SHA of the release tag for you.

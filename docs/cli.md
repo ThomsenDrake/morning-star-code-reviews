@@ -17,7 +17,7 @@ macOS or Linux.
 ```bash
 uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews
 # or a specific release:
-uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v0.3.0
+uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v1.0.0
 
 msreview setup      # only for local reviews
 ```
@@ -144,7 +144,7 @@ The values are kept in memory only, and are dropped after use.
    example:
 
    ```
-   you/repo1: enabled: secrets and variable set; workflow v0.3.0: committed 1a2b3c4 to main
+   you/repo1: enabled: secrets and variable set; workflow v1.0.0: committed 1a2b3c4 to main
      the existing secret MISTRAL_API_KEY is left untouched (msreview uses MSREVIEW_MISTRAL_API_KEY)
    ```
 
@@ -199,7 +199,7 @@ For each repository, it shows:
 
 ```
 you/repo1
-  workflow  v0.3.0 (1a2b3c4), preset balanced
+  workflow  v1.0.0 (1a2b3c4), preset balanced
   secrets   MSREVIEW_MISTRAL_API_KEY set, MSREVIEW_APP_PRIVATE_KEY set
   variable  MSREVIEW_APP_CLIENT_ID set
   last run  success (2026-11-21)
@@ -463,7 +463,7 @@ fail_on = "never"          # never | findings | high | critical
 allowed_models = ["zai-glm-5-3", "mistral-large-4", "zai-glm-5-3-flash", "deepseek-v4-1-flash-1017"]
 
 [agent]
-python = "~/.cache/morning-star-review/agent-0.3.0/bin/python"   # MSREVIEW_AGENT_PYTHON
+python = "~/.cache/morning-star-review/agent-1.0.0/bin/python"   # MSREVIEW_AGENT_PYTHON
 ```
 
 The order for the Mistral key is: `MSREVIEW_MISTRAL_API_KEY_COMMAND`, then

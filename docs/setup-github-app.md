@@ -85,7 +85,7 @@ scopes `repo` and `workflow` (`gh auth refresh -h github.com -s workflow` adds a
 missing scope).
 
 ```bash
-uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v0.3.0
+uv tool install git+https://github.com/ThomsenDrake/morning-star-code-reviews@v1.0.0
 msreview enable you/repo1 you/repo2 --app-key-file ~/Downloads/<app>.private-key.pem
 ```
 
