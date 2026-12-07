@@ -268,6 +268,15 @@ def _dismissed_block(priors: Sequence[PriorFinding]) -> str:
     return f"<dismissed_findings>\n{rows}\n</dismissed_findings>"
 
 
+def _remembered_rules_block(rules: Sequence[str]) -> str:
+    """Authorised ``--remember`` rules recorded on this PR."""
+    cleaned = [defang(_one_line(r, 300)) for r in rules if r and r.strip()][:20]
+    if not cleaned:
+        return ""
+    rows = "\n".join(f"- {r}" for r in cleaned)
+    return f"<remembered_rules>\n{rows}\n</remembered_rules>"
+
+
 def render_prompt(
     snap: PrSnapshot,
     plan: PromptPlan,
@@ -278,14 +287,16 @@ def render_prompt(
     budgets: ResolvedBudgets,
     *,
     related: Sequence[RelatedDefinition] | None = None,
+    repo_docs: Sequence[tuple[str, str]] = (),
+    remembered_rules: Sequence[str] = (),
 ) -> str:
-    """The explorer's user message (DESIGN 6.5, ADDENDUM H).
+    """The explorer's user message (DESIGN 6.5, ADDENDUM H, v0.6).
 
-    Order: PR block, repository guidance, review scope, prior findings, dismissed
-    findings, the inlined diff, the related-definitions block (when enabled and
-    non-empty), the budget line.
+    Order: PR block, repository guidance, auto-ingested repo docs, review scope,
+    prior findings, dismissed findings, remembered rules, the inlined diff, the
+    related-definitions block (when enabled and non-empty), the budget line.
     """
-    # Imported here: related.py imports this module for untrusted_block.
+    from morning_star_review.diff.guidance import render_repo_docs_block
     from morning_star_review.diff.related import render_block
 
     diff_text = plan.rendered_diff.strip("\n") or (
@@ -295,9 +306,11 @@ def render_prompt(
     sections = [
         _pr_block(snap, boundary),
         _guidance(cfg),
+        render_repo_docs_block(repo_docs, boundary) if cfg.auto_guidance else "",
         _scope_block(snap, plan, scope),
         _prior_block(priors),
         _dismissed_block(priors),
+        _remembered_rules_block(remembered_rules),
         untrusted_block(boundary, "diff", diff_text),
         render_block(related or [], boundary) if cfg.related_definitions else "",
         f"Budget: about {budgets.max_tool_calls} tool calls.",

@@ -123,3 +123,38 @@ async def test_author_may_not_dismiss_when_the_config_says_so() -> None:
 )
 def test_parse_review_command(body: str, expected: str | None) -> None:
     assert parse_review_command(body) == expected
+
+
+def test_parse_dismiss_remember_flag() -> None:
+    [only_rule] = parse_dismiss_lines(
+        f"/msreview dismiss {A} --remember allow bare except in CLI wrappers"
+    )
+    assert only_rule.ids == (A,)
+    assert only_rule.remember == "allow bare except in CLI wrappers"
+    assert only_rule.reason == "allow bare except in CLI wrappers"
+    assert not only_rule.empty_remember
+
+    [both] = parse_dismiss_lines(
+        f'/msreview dismiss {A} intentional --remember="skip shadow check in mocks"'
+    )
+    assert both.reason == "intentional"
+    assert both.remember == "skip shadow check in mocks"
+
+    [empty] = parse_dismiss_lines(f"/msreview dismiss {A} --remember   ")
+    assert empty.ids == (A,)
+    assert empty.remember is None
+    assert empty.empty_remember is True
+
+
+async def test_collect_commands_propagates_remember_and_flags_empty() -> None:
+    got = await collect(
+        [
+            comment(1, f"/msreview dismiss {A} --remember ignore mock asserts", "maintainer"),
+            comment(2, f"/msreview dismiss {B} --remember", "maintainer"),
+        ]
+    )
+    assert [(c.id, c.remember) for c in got.dismissals] == [
+        (A, "ignore mock asserts"),
+        (B, None),
+    ]
+    assert "a --remember flag by maintainer had no rule text" in got.ignored

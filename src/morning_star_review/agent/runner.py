@@ -93,6 +93,7 @@ __all__ = [
 EXPLORER_NAME = "msreview-explorer"
 VERIFIER_NAME = "msreview-verifier"
 FORMATTER_NAME = "msreview-formatter"
+QA_NAME = "msreview-qa"
 
 FIRST_OUTPUT_TIMEOUT = 180.0
 FORMATTER_FIRST_OUTPUT_TIMEOUT = 120.0
@@ -118,7 +119,7 @@ RETRY_MESSAGE = (
 # Turn endings after which the model should get a rescue turn.
 _EARLY_STOPS = frozenset({"skipped", "iteration_limit", "rejected", "output_limit"})
 
-Phase = Literal["explore", "verify", "format"]
+Phase = Literal["explore", "verify", "format", "qa"]
 
 
 def _effort(job: AgentJob) -> str | None:
@@ -138,7 +139,9 @@ def build_explorer(
     return runtime.AgentSpec(
         name=EXPLORER_NAME,
         model=job.model,
-        instructions=prompts.explorer_instructions(job.variant, job.budgets.max_tool_calls),
+        instructions=prompts.explorer_instructions(
+            job.variant, job.budgets.max_tool_calls, lens=job.lens
+        ),
         tool_schemas=tools.TOOL_SCHEMAS,
         reasoning_effort=_effort(job),
         max_iterations=job.budgets.max_llm_calls + 4,
@@ -156,6 +159,23 @@ def build_verifier(
         name=VERIFIER_NAME,
         model=job.model,
         instructions=prompts.verifier_instructions(job.budgets.max_tool_calls),
+        tool_schemas=tools.TOOL_SCHEMAS,
+        reasoning_effort=_effort(job),
+        max_iterations=job.budgets.max_llm_calls + 4,
+        first_output_timeout_seconds=FIRST_OUTPUT_TIMEOUT,
+        auto_compact_threshold=job.budgets.auto_compact_threshold,
+        prompt_cache_key=prompt_cache_key,
+        sdk_retry=sdk_retry,
+    )
+
+
+def build_qa(
+    job: AgentJob, *, sdk_retry: bool = True, prompt_cache_key: str | None = None
+) -> runtime.AgentSpec:
+    return runtime.AgentSpec(
+        name=QA_NAME,
+        model=job.model,
+        instructions=prompts.thread_qa_instructions(job.budgets.max_tool_calls),
         tool_schemas=tools.TOOL_SCHEMAS,
         reasoning_effort=_effort(job),
         max_iterations=job.budgets.max_llm_calls + 4,
@@ -946,6 +966,42 @@ async def _format(
     )
 
 
+async def _qa(
+    job: AgentJob, files: jobio.JobFiles, prompt: str, model: Any | None
+) -> AgentRunResult:
+    ctx = tools.configure(job, files.job_dir, files.coverage)
+    m = hooks.meter()
+    cache_key = runtime.make_prompt_cache_key("qa", job.model, job.merge_base_sha)
+    spec = build_qa(job, sdk_retry=model is None, prompt_cache_key=cache_key)
+    m.reset_context(len(prompt) + len(spec.instructions or ""))
+    calls_before = m.calls_attempted()
+    session = _make_session(spec, model)
+    try:
+        turn = await _run_turn_retrying(session, prompt, m, m.call_end)
+    finally:
+        await session.aclose()
+    ran = m.calls_attempted() > calls_before
+    notes = turn.text.strip()
+    ended = _ended_normally(turn, m)
+    exhausted: list[str] = list(m.state.exhausted_by)
+    for r in _stop_reason_extras(turn):
+        if r not in exhausted:
+            exhausted.append(r)
+    return AgentRunResult(
+        phase="qa",
+        state=_state_of(turn, ran),
+        stop_reason=turn.stop_reason,
+        notes=notes or None,
+        rescued=False,
+        complete=ended and bool(notes),
+        budget_exhausted=bool(exhausted),
+        exhausted_by=exhausted,
+        opened_paths=list(ctx.opened),
+        usage=_usage(m),
+        error=_clean_error(turn.error),
+    )
+
+
 # ------------------------------------------------------------------------ entry
 
 
@@ -991,7 +1047,7 @@ async def run_job(
         cooldown_path=Path(job.cooldown_path) if job.cooldown_path else None,
     )
     hooks.install_meter(m)
-    if phase in ("explore", "verify"):
+    if phase in ("explore", "verify", "qa"):
         m.on_text = lambda t: jobio.write_partial_notes(files, t)
     hooks.log(
         f"{phase} start: model={job.model} effort={job.effort} run={m.state.runs}{_limits_text(m)}"
@@ -1001,6 +1057,8 @@ async def run_job(
             result = await _explore(job, files, text, model)
         elif phase == "verify":
             result = await _verify(job, files, text, model)
+        elif phase == "qa":
+            result = await _qa(job, files, text, model)
         else:
             result = await _format(job, files, text, model)
     except _FINAL_ERRORS as exc:

@@ -34,8 +34,10 @@ import yaml
 from pydantic import Field, ValidationError, model_validator
 
 from morning_star_review.core.contract import (
+    DEFAULT_ENSEMBLE_LENSES,
     Contract,
     Effort,
+    ExplorerLens,
     ModelRole,
     OperatorPolicy,
     PresetName,
@@ -132,12 +134,15 @@ class RepoSummary(Contract):
 
 class RepoEnsemble(Contract):
     explorers: list[str] | None = Field(default=None, min_length=1, max_length=MAX_EXPLORERS)
+    lenses: bool | list[ExplorerLens] = False
 
     @model_validator(mode="after")
     def _ids(self) -> RepoEnsemble:
         for model in self.explorers or []:
             if not model.strip() or len(model) > 100:
                 raise ValueError("ensemble.explorers entries must be model ids")
+        if isinstance(self.lenses, list) and len(self.lenses) > MAX_EXPLORERS:
+            raise ValueError(f"ensemble.lenses allows at most {MAX_EXPLORERS} entries")
         return self
 
 
@@ -147,6 +152,7 @@ class RepoVerify(Contract):
 
 class RepoContext(Contract):
     related_definitions: bool = True
+    auto_guidance: bool = True
 
 
 class RepoConfig(Contract):
@@ -300,14 +306,28 @@ def _without_model_settings(
 ) -> RepoConfig:
     """``spend`` with the model settings an explicit run preset replaces reset to defaults."""
     defaults = RepoConfig()
-    set_here = [name for name in _MODEL_SETTINGS if getattr(spend, name) != getattr(defaults, name)]
+    set_here = [
+        name
+        for name in _MODEL_SETTINGS
+        if (
+            spend.ensemble.explorers is not None
+            if name == "ensemble"
+            else getattr(spend, name) != getattr(defaults, name)
+        )
+    ]
     if not set_here:
         return spend
     warnings.append(
         f"{REPO_CONFIG_FILE}: {', '.join(set_here)} not used because this run asked "
         f"for the {run_preset} preset"
     )
-    return spend.model_copy(update={name: getattr(defaults, name) for name in set_here})
+    updates: dict[str, Any] = {}
+    for name in set_here:
+        if name == "ensemble":
+            updates["ensemble"] = spend.ensemble.model_copy(update={"explorers": None})
+        else:
+            updates[name] = getattr(defaults, name)
+    return spend.model_copy(update=updates)
 
 
 def _check_model(model: str, label: str, policy: OperatorPolicy, warnings: list[str]) -> str | None:
@@ -407,8 +427,11 @@ def _resolve_explorers(
     if len(chosen) > MAX_EXPLORERS:
         warnings.append(f"at most {MAX_EXPLORERS} explorers are used; the rest are ignored")
         chosen = chosen[:MAX_EXPLORERS]
+    lenses_cfg: bool | list[ExplorerLens] = (
+        overrides.lenses if overrides.lenses is not None else spend.ensemble.lenses
+    )
     roles: list[ModelRole] = []
-    for model in chosen:
+    for idx, model in enumerate(chosen):
         effort = _pick_effort(
             model,
             [
@@ -418,7 +441,13 @@ def _resolve_explorers(
             _preset_effort(preset.explorers, model, "high"),
             warnings,
         )
-        roles.append(ModelRole(model=model, effort=effort))
+        lens: ExplorerLens | None = None
+        if isinstance(lenses_cfg, list):
+            if idx < len(lenses_cfg):
+                lens = lenses_cfg[idx]
+        elif lenses_cfg and len(chosen) >= 2:
+            lens = DEFAULT_ENSEMBLE_LENSES[idx % len(DEFAULT_ENSEMBLE_LENSES)]
+        roles.append(ModelRole(model=model, effort=effort, lens=lens))
     return roles
 
 
@@ -595,6 +624,7 @@ def resolve(
     roles = ResolvedRoles(
         explorer_model=primary.model,
         explorer_effort=primary.effort,
+        explorer_lens=primary.lens,
         formatter_model=formatter.model,
         formatter_effort=formatter.effort,
         extra_explorers=explorers[1:],
@@ -647,5 +677,6 @@ def resolve(
         checks=file.checks and policy.checks,
         suggestions=file.suggestions and policy.suggestions,
         related_definitions=file.context.related_definitions,
+        auto_guidance=file.context.auto_guidance,
     )
     return cfg, warnings

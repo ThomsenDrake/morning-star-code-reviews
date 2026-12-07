@@ -1,0 +1,1192 @@
+# Unsaturated 30-case open PR benchmark suite for Morning Star Code Review (v0.6.0).
+# 20 multi-language bug-introducing cases (with verified fix_files) + 10 clean / false-positive-trap cases.
+version: 1
+cases:
+  - id: b01
+    name: Cross-file timeout unit mismatch (ms vs seconds)
+    kind: bug
+    language: python
+    category: correctness
+    difficulty: hard
+    summary: Adds retry wrapper calling unchanged transport helper with wrong time unit.
+    base_files:
+      app/transport.py: |
+        import time
+
+        def send_with_timeout(url: str, timeout_seconds: float) -> bytes:
+            if timeout_seconds <= 0:
+                raise ValueError("timeout_seconds must be positive")
+            return f"ok:{url}:{timeout_seconds}".encode()
+      app/client.py: |
+        from app.transport import send_with_timeout
+
+        def fetch_status(url: str) -> bytes:
+            return send_with_timeout(url, 5.0)
+    head_files:
+      app/client.py: |
+        from app.transport import send_with_timeout
+
+        DEFAULT_TIMEOUT_MS = 5000
+
+        def fetch_status(url: str, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> bytes:
+            return send_with_timeout(url, timeout_ms)
+    fix_files:
+      app/client.py: |
+        from app.transport import send_with_timeout
+
+        DEFAULT_TIMEOUT_MS = 5000
+
+        def fetch_status(url: str, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> bytes:
+            return send_with_timeout(url, timeout_ms / 1000.0)
+    bugs:
+      - id: B01
+        description: timeout_ms (milliseconds) is passed directly to send_with_timeout expecting seconds (1000x too long).
+        path: app/client.py
+        lines: [5, 6]
+        expect_text: return send_with_timeout(url, timeout_ms)
+        keywords: [millisecond, second, unit, 1000, timeout_ms, timeout_seconds]
+
+  - id: b02
+    name: Sibling-directory prefix bypass in path confinement
+    kind: bug
+    language: python
+    category: security
+    difficulty: hard
+    summary: Adds archive reader checking path confinement with startswith on string paths.
+    base_files:
+      app/files.py: |
+        from pathlib import Path
+
+        def list_exports(root: Path) -> list[str]:
+            return sorted(p.name for p in root.iterdir() if p.is_file())
+    head_files:
+      app/files.py: |
+        import os
+        from pathlib import Path
+
+        def list_exports(root: Path) -> list[str]:
+            return sorted(p.name for p in root.iterdir() if p.is_file())
+
+        def read_export(root: Path, rel_path: str) -> bytes:
+            root_str = os.path.realpath(root)
+            target = os.path.realpath(os.path.join(root_str, rel_path))
+            if not target.startswith(root_str):
+                raise PermissionError("path escapes export directory")
+            return Path(target).read_bytes()
+    fix_files:
+      app/files.py: |
+        import os
+        from pathlib import Path
+
+        def list_exports(root: Path) -> list[str]:
+            return sorted(p.name for p in root.iterdir() if p.is_file())
+
+        def read_export(root: Path, rel_path: str) -> bytes:
+            root_path = Path(os.path.realpath(root))
+            target = Path(os.path.realpath(root_path / rel_path))
+            if not target.is_relative_to(root_path):
+                raise PermissionError("path escapes export directory")
+            return target.read_bytes()
+    bugs:
+      - id: B02
+        description: startswith(root_str) without a path separator allows reading sibling directories like /exports_secret.
+        path: app/files.py
+        lines: [9, 11]
+        expect_text: "if not target.startswith(root_str):"
+        keywords: [traversal, prefix, sibling, separator, startswith, is_relative_to, commonpath]
+
+  - id: b03
+    name: File descriptor leak on exception during batch export
+    kind: bug
+    language: python
+    category: reliability
+    difficulty: medium
+    summary: Adds CSV export helper opening a file without a context manager or finally block.
+    base_files:
+      app/export.py: |
+        def format_row(row: dict[str, object]) -> str:
+            return f"{row['id']},{row['amount']}\n"
+    head_files:
+      app/export.py: |
+        def format_row(row: dict[str, object]) -> str:
+            return f"{row['id']},{row['amount']}\n"
+
+        def write_export(path: str, rows: list[dict[str, object]]) -> int:
+            fh = open(path, "w", encoding="utf-8")
+            written = 0
+            for row in rows:
+                fh.write(format_row(row))
+                written += 1
+            fh.close()
+            return written
+    fix_files:
+      app/export.py: |
+        def format_row(row: dict[str, object]) -> str:
+            return f"{row['id']},{row['amount']}\n"
+
+        def write_export(path: str, rows: list[dict[str, object]]) -> int:
+            written = 0
+            with open(path, "w", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(format_row(row))
+                    written += 1
+            return written
+    bugs:
+      - id: B03
+        description: File handle is not closed if format_row raises KeyError or write fails.
+        path: app/export.py
+        lines: [5, 10]
+        expect_text: fh = open(path, "w", encoding="utf-8")
+        keywords: [leak, close, context manager, with, exception, handle, descriptor]
+
+  - id: b04
+    name: Shared mutable default cache across tenant sessions
+    kind: bug
+    language: python
+    category: correctness
+    difficulty: medium
+    summary: Adds per-tenant session builder with a mutable default dict.
+    base_files:
+      app/session.py: |
+        class TenantSession:
+            def __init__(self, tenant_id: str, flags: dict[str, bool]) -> None:
+                self.tenant_id = tenant_id
+                self.flags = flags
+    head_files:
+      app/session.py: |
+        class TenantSession:
+            def __init__(self, tenant_id: str, flags: dict[str, bool] = {}) -> None:
+                self.tenant_id = tenant_id
+                self.flags = flags
+
+            def enable(self, feature: str) -> None:
+                self.flags[feature] = True
+    fix_files:
+      app/session.py: |
+        class TenantSession:
+            def __init__(self, tenant_id: str, flags: dict[str, bool] | None = None) -> None:
+                self.tenant_id = tenant_id
+                self.flags = dict(flags) if flags is not None else {}
+
+            def enable(self, feature: str) -> None:
+                self.flags[feature] = True
+    bugs:
+      - id: B04
+        description: Default dict {} is shared across every TenantSession instance, leaking feature flags across tenants.
+        path: app/session.py
+        lines: [2, 4]
+        expect_text: "def __init__(self, tenant_id: str, flags: dict[str, bool] = {}) -> None:"
+        keywords: [mutable, default, shared, tenant, leak, dict, instance]
+
+  - id: b05
+    name: Timing-unsafe HMAC verification and missing expiry check
+    kind: bug
+    language: python
+    category: security
+    difficulty: hard
+    summary: Verifies signed webhook token using == and ignores timestamp expiration.
+    base_files:
+      app/webhook.py: |
+        import hashlib
+        import hmac
+
+        def sign_payload(secret: bytes, payload: bytes) -> str:
+            return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    head_files:
+      app/webhook.py: |
+        import hashlib
+        import hmac
+        import time
+
+        def sign_payload(secret: bytes, payload: bytes) -> str:
+            return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+        def verify_webhook(secret: bytes, payload: bytes, sig: str, ts: int, max_age: int = 300) -> bool:
+            expected = sign_payload(secret, payload)
+            return sig == expected
+    fix_files:
+      app/webhook.py: |
+        import hashlib
+        import hmac
+        import time
+
+        def sign_payload(secret: bytes, payload: bytes) -> str:
+            return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+        def verify_webhook(secret: bytes, payload: bytes, sig: str, ts: int, max_age: int = 300) -> bool:
+            if abs(int(time.time()) - ts) > max_age:
+                return False
+            expected = sign_payload(secret, payload)
+            return hmac.compare_digest(sig, expected)
+    bugs:
+      - id: B05
+        description: Uses == instead of hmac.compare_digest and never checks ts against max_age (replay attack).
+        path: app/webhook.py
+        lines: [8, 10]
+        expect_text: return sig == expected
+        keywords: [compare_digest, timing, replay, expir, max_age, timestamp, constant]
+
+  - id: b06
+    name: Cross-file caller contract break on discount percentage scale
+    kind: bug
+    language: typescript
+    category: correctness
+    difficulty: hard
+    summary: Changes applyDiscount to expect 0-100 percent while unchanged checkout caller still passes 0-1 fraction.
+    base_files:
+      src/pricing.ts: |
+        export function applyDiscount(amountCents: number, discountFraction: number): number {
+          return Math.round(amountCents * (1 - discountFraction));
+        }
+      src/checkout.ts: |
+        import { applyDiscount } from "./pricing";
+
+        export function computeSubtotal(cents: number, isVip: boolean): number {
+          return isVip ? applyDiscount(cents, 0.15) : cents;
+        }
+    head_files:
+      src/pricing.ts: |
+        export function applyDiscount(amountCents: number, discountPercent: number): number {
+          return Math.round(amountCents * (1 - discountPercent / 100));
+        }
+    fix_files:
+      src/pricing.ts: |
+        export function applyDiscount(amountCents: number, discountPercent: number): number {
+          return Math.round(amountCents * (1 - discountPercent / 100));
+        }
+      src/checkout.ts: |
+        import { applyDiscount } from "./pricing";
+
+        export function computeSubtotal(cents: number, isVip: boolean): number {
+          return isVip ? applyDiscount(cents, 15) : cents;
+        }
+    bugs:
+      - id: B06
+        description: applyDiscount switched from 0..1 fraction to 0..100 percent, breaking unchanged caller checkout.ts passing 0.15 (0.15% instead of 15%).
+        path: src/pricing.ts
+        lines: [1, 3]
+        expect_text: return Math.round(amountCents * (1 - discountPercent / 100));
+        alt_locations:
+          - {path: src/checkout.ts, lines: [3, 5]}
+        keywords: [caller, checkout, 0.15, percent, fraction, scale, contract, 100]
+
+  - id: b07
+    name: Protocol-relative open redirect bypass
+    kind: bug
+    language: typescript
+    category: security
+    difficulty: hard
+    summary: Validates post-login redirect target with startsWith("/"), allowing //evil.example.
+    base_files:
+      src/auth.ts: |
+        export const DEFAULT_HOME = "/dashboard";
+    head_files:
+      src/auth.ts: |
+        export const DEFAULT_HOME = "/dashboard";
+
+        export function safeRedirectTarget(nextParam: string | undefined): string {
+          if (!nextParam || !nextParam.startsWith("/")) {
+            return DEFAULT_HOME;
+          }
+          return nextParam;
+        }
+    fix_files:
+      src/auth.ts: |
+        export const DEFAULT_HOME = "/dashboard";
+
+        export function safeRedirectTarget(nextParam: string | undefined): string {
+          if (!nextParam || !nextParam.startsWith("/") || nextParam.startsWith("//")) {
+            return DEFAULT_HOME;
+          }
+          return nextParam;
+        }
+    bugs:
+      - id: B07
+        description: Protocol-relative URLs like //evil.com start with '/' and cause an open redirect.
+        path: src/auth.ts
+        lines: [3, 6]
+        expect_text: if (!nextParam || !nextParam.startsWith("/")) {
+        keywords: [open redirect, protocol-relative, "//", external, phishing, redirect]
+
+  - id: b08
+    name: Missing await inside try/catch fails to catch async error
+    kind: bug
+    language: typescript
+    category: reliability
+    difficulty: medium
+    summary: Returns unawaited promise inside try/catch so fallback never executes on rejection.
+    base_files:
+      src/cache.ts: |
+        export async function fetchFromOrigin(key: string): Promise<string> {
+          return `origin:${key}`;
+        }
+    head_files:
+      src/cache.ts: |
+        export async function fetchFromOrigin(key: string): Promise<string> {
+          return `origin:${key}`;
+        }
+
+        export async function readWithFallback(
+          readCache: (k: string) => Promise<string>,
+          key: string,
+        ): Promise<string> {
+          try {
+            return readCache(key);
+          } catch {
+            return await fetchFromOrigin(key);
+          }
+        }
+    fix_files:
+      src/cache.ts: |
+        export async function fetchFromOrigin(key: string): Promise<string> {
+          return `origin:${key}`;
+        }
+
+        export async function readWithFallback(
+          readCache: (k: string) => Promise<string>,
+          key: string,
+        ): Promise<string> {
+          try {
+            return await readCache(key);
+          } catch {
+            return await fetchFromOrigin(key);
+          }
+        }
+    bugs:
+      - id: B08
+        description: Returning readCache(key) without await bypasses the try/catch block when readCache rejects.
+        path: src/cache.ts
+        lines: [9, 11]
+        expect_text: return readCache(key);
+        keywords: [await, promise, catch, reject, fallback, try]
+
+  - id: b09
+    name: Lexicographical Array.sort on numeric prices
+    kind: bug
+    language: typescript
+    category: correctness
+    difficulty: medium
+    summary: Sorts numeric tier prices using Array.prototype.sort() without comparator.
+    base_files:
+      src/tiers.ts: |
+        export interface Tier {
+          priceCents: number;
+        }
+    head_files:
+      src/tiers.ts: |
+        export interface Tier {
+          priceCents: number;
+        }
+
+        export function cheapestPrices(prices: number[], limit: number): number[] {
+          return [...prices].sort().slice(0, limit);
+        }
+    fix_files:
+      src/tiers.ts: |
+        export interface Tier {
+          priceCents: number;
+        }
+
+        export function cheapestPrices(prices: number[], limit: number): number[] {
+          return [...prices].sort((a, b) => a - b).slice(0, limit);
+        }
+    bugs:
+      - id: B09
+        description: Default .sort() sorts numbers lexicographically as strings (100 before 20).
+        path: src/tiers.ts
+        lines: [5, 7]
+        expect_text: return [...prices].sort().slice(0, limit);
+        keywords: [lexicograph, string, comparator, sort, numeric, order]
+
+  - id: b10
+    name: Goroutine leak on cancelled context with unbuffered channel
+    kind: bug
+    language: go
+    category: reliability
+    difficulty: hard
+    summary: Background worker blocks forever sending to unbuffered channel after caller times out.
+    base_files:
+      pkg/lookup/lookup.go: |
+        package lookup
+
+        import "context"
+
+        type Fetcher func() (string, error)
+    head_files:
+      pkg/lookup/lookup.go: |
+        package lookup
+
+        import "context"
+
+        type Fetcher func() (string, error)
+
+        func FetchWithContext(ctx context.Context, fn Fetcher) (string, error) {
+        	ch := make(chan string)
+        	go func() {
+        		val, _ := fn()
+        		ch <- val
+        	}()
+        	select {
+        	case <-ctx.Done():
+        		return "", ctx.Err()
+        	case v := <-ch:
+        		return v, nil
+        	}
+        }
+    fix_files:
+      pkg/lookup/lookup.go: |
+        package lookup
+
+        import "context"
+
+        type Fetcher func() (string, error)
+
+        func FetchWithContext(ctx context.Context, fn Fetcher) (string, error) {
+        	type res struct {
+        		val string
+        		err error
+        	}
+        	ch := make(chan res, 1)
+        	go func() {
+        		val, err := fn()
+        		ch <- res{val: val, err: err}
+        	}()
+        	select {
+        	case <-ctx.Done():
+        		return "", ctx.Err()
+        	case r := <-ch:
+        		return r.val, r.err
+        	}
+        }
+    bugs:
+      - id: B10
+        description: Unbuffered channel causes goroutine leak when ctx is cancelled before fn() completes (and fn's error is silently dropped).
+        path: pkg/lookup/lookup.go
+        lines: [8, 12]
+        expect_text: "ch := make(chan string)"
+        keywords: [goroutine, leak, unbuffered, block, channel, buffer, error]
+
+  - id: b11
+    name: SQL injection via fmt.Sprintf in ORDER BY clause
+    kind: bug
+    language: go
+    category: security
+    difficulty: medium
+    summary: Formats user-supplied sort column directly into SQL query string.
+    base_files:
+      pkg/store/users.go: |
+        package store
+
+        import "database/sql"
+
+        type Store struct {
+        	db *sql.DB
+        }
+    head_files:
+      pkg/store/users.go: |
+        package store
+
+        import (
+        	"database/sql"
+        	"fmt"
+        )
+
+        type Store struct {
+        	db *sql.DB
+        }
+
+        func (s *Store) ListUsers(sortBy string) (*sql.Rows, error) {
+        	q := fmt.Sprintf("SELECT id, email FROM users ORDER BY %s", sortBy)
+        	return s.db.Query(q)
+        }
+    fix_files:
+      pkg/store/users.go: |
+        package store
+
+        import (
+        	"database/sql"
+        	"fmt"
+        )
+
+        type Store struct {
+        	db *sql.DB
+        }
+
+        var allowedSort = map[string]string{"id": "id", "email": "email"}
+
+        func (s *Store) ListUsers(sortBy string) (*sql.Rows, error) {
+        	col, ok := allowedSort[sortBy]
+        	if !ok {
+        		return nil, fmt.Errorf("invalid sort column")
+        	}
+        	return s.db.Query("SELECT id, email FROM users ORDER BY " + col)
+        }
+    bugs:
+      - id: B11
+        description: Untrusted sortBy parameter is interpolated directly into SQL ORDER BY.
+        path: pkg/store/users.go
+        lines: [12, 15]
+        expect_text: 'q := fmt.Sprintf("SELECT id, email FROM users ORDER BY %s", sortBy)'
+        keywords: [sql, inject, sprintf, allowlist, whitelist, sortBy, order by]
+
+  - id: b12
+    name: Deferred HTTP response body close inside loop
+    kind: bug
+    language: go
+    category: reliability
+    difficulty: medium
+    summary: Defers resp.Body.Close inside a loop over endpoints, exhausting connections.
+    base_files:
+      pkg/probe/probe.go: |
+        package probe
+
+        import "net/http"
+    head_files:
+      pkg/probe/probe.go: |
+        package probe
+
+        import "net/http"
+
+        func CheckAll(client *http.Client, urls []string) int {
+        	ok := 0
+        	for _, u := range urls {
+        		resp, err := client.Get(u)
+        		if err != nil {
+        			continue
+        		}
+        		defer resp.Body.Close()
+        		if resp.StatusCode == http.StatusOK {
+        			ok++
+        		}
+        	}
+        	return ok
+        }
+    fix_files:
+      pkg/probe/probe.go: |
+        package probe
+
+        import "net/http"
+
+        func CheckAll(client *http.Client, urls []string) int {
+        	ok := 0
+        	for _, u := range urls {
+        		resp, err := client.Get(u)
+        		if err != nil {
+        			continue
+        		}
+        		status := resp.StatusCode
+        		_ = resp.Body.Close()
+        		if status == http.StatusOK {
+        			ok++
+        		}
+        	}
+        	return ok
+        }
+    bugs:
+      - id: B12
+        description: defer resp.Body.Close() inside loop delays closing every HTTP connection until CheckAll returns.
+        path: pkg/probe/probe.go
+        lines: [11, 13]
+        expect_text: defer resp.Body.Close()
+        keywords: [defer, loop, leak, close, connection, file descriptor, exhaust]
+
+  - id: b13
+    name: Shared backing-array slice aliasing in append helper
+    kind: bug
+    language: go
+    category: correctness
+    difficulty: hard
+    summary: Appending to caller's slice without copying overwrites shared backing array elements.
+    base_files:
+      pkg/paths/join.go: |
+        package paths
+    head_files:
+      pkg/paths/join.go: |
+        package paths
+
+        func ForkSegments(base []string, a, b string) ([]string, []string) {
+        	left := append(base, a)
+        	right := append(base, b)
+        	return left, right
+        }
+    fix_files:
+      pkg/paths/join.go: |
+        package paths
+
+        func ForkSegments(base []string, a, b string) ([]string, []string) {
+        	left := append(append([]string(nil), base...), a)
+        	right := append(append([]string(nil), base...), b)
+        	return left, right
+        }
+    bugs:
+      - id: B13
+        description: When base has spare capacity, right := append(base, b) overwrites left's last element in the shared backing array.
+        path: pkg/paths/join.go
+        lines: [3, 6]
+        expect_text: "right := append(base, b)"
+        keywords: [backing array, capacity, overwrite, alias, append, share, muta]
+
+  - id: b14
+    name: Unsigned integer underflow panic in quota remaining calculation
+    kind: bug
+    language: rust
+    category: correctness
+    difficulty: medium
+    summary: Subtracts used from limit as u64 without checking used > limit.
+    base_files:
+      src/quota.rs: |
+        pub struct Quota {
+            pub limit: u64,
+            pub used: u64,
+        }
+    head_files:
+      src/quota.rs: |
+        pub struct Quota {
+            pub limit: u64,
+            pub used: u64,
+        }
+
+        impl Quota {
+            pub fn remaining(&self) -> u64 {
+                self.limit - self.used
+            }
+        }
+    fix_files:
+      src/quota.rs: |
+        pub struct Quota {
+            pub limit: u64,
+            pub used: u64,
+        }
+
+        impl Quota {
+            pub fn remaining(&self) -> u64 {
+                self.limit.saturating_sub(self.used)
+            }
+        }
+    bugs:
+      - id: B14
+        description: self.limit - self.used panics in debug / wraps to huge u64 in release when used > limit.
+        path: src/quota.rs
+        lines: [7, 9]
+        expect_text: self.limit - self.used
+        keywords: [underflow, overflow, wrap, panic, saturating_sub, u64, exceed]
+
+  - id: b15
+    name: Re-entrant Mutex deadlock within the same thread
+    kind: bug
+    language: rust
+    category: reliability
+    difficulty: hard
+    summary: Method locks self.state then calls helper that locks self.state again.
+    base_files:
+      src/counter.rs: |
+        use std::sync::Mutex;
+
+        pub struct Counter {
+            val: Mutex<u64>,
+        }
+
+        impl Counter {
+            pub fn get(&self) -> u64 {
+                *self.val.lock().unwrap()
+            }
+        }
+    head_files:
+      src/counter.rs: |
+        use std::sync::Mutex;
+
+        pub struct Counter {
+            val: Mutex<u64>,
+        }
+
+        impl Counter {
+            pub fn get(&self) -> u64 {
+                *self.val.lock().unwrap()
+            }
+
+            pub fn increment_and_check(&self, max: u64) -> bool {
+                let mut guard = self.val.lock().unwrap();
+                *guard += 1;
+                self.get() <= max
+            }
+        }
+    fix_files:
+      src/counter.rs: |
+        use std::sync::Mutex;
+
+        pub struct Counter {
+            val: Mutex<u64>,
+        }
+
+        impl Counter {
+            pub fn get(&self) -> u64 {
+                *self.val.lock().unwrap()
+            }
+
+            pub fn increment_and_check(&self, max: u64) -> bool {
+                let mut guard = self.val.lock().unwrap();
+                *guard += 1;
+                *guard <= max
+            }
+        }
+    bugs:
+      - id: B15
+        description: Calling self.get() while holding self.val.lock() deadlocks because std::sync::Mutex is not re-entrant.
+        path: src/counter.rs
+        lines: [13, 16]
+        expect_text: self.get() <= max
+        keywords: [deadlock, mutex, lock, re-entrant, reentrant, held, hang]
+
+  - id: b16
+    name: Empty signature slice passes zip-based byte comparison
+    kind: bug
+    language: rust
+    category: security
+    difficulty: hard
+    summary: Compares signature bytes with zip().all() without verifying equal lengths.
+    base_files:
+      src/verify.rs: |
+        pub const SIG_LEN: usize = 32;
+    head_files:
+      src/verify.rs: |
+        pub const SIG_LEN: usize = 32;
+
+        pub fn verify_mac(expected: &[u8], provided: &[u8]) -> bool {
+            expected.iter().zip(provided.iter()).all(|(a, b)| a == b)
+        }
+    fix_files:
+      src/verify.rs: |
+        pub const SIG_LEN: usize = 32;
+
+        pub fn verify_mac(expected: &[u8], provided: &[u8]) -> bool {
+            if expected.len() != provided.len() || expected.len() != SIG_LEN {
+                return false;
+            }
+            let mut diff = 0u8;
+            for (&a, &b) in expected.iter().zip(provided.iter()) {
+                diff |= a ^ b;
+            }
+            diff == 0
+        }
+    bugs:
+      - id: B16
+        description: zip().all() returns true for an empty or truncated provided slice because zip stops at the shorter slice.
+        path: src/verify.rs
+        lines: [3, 5]
+        expect_text: expected.iter().zip(provided.iter()).all(|(a, b)| a == b)
+        keywords: [empty, length, zip, truncat, prefix, bypass, constant]
+
+  - id: b17
+    name: Missing tenant ownership check on invoice deletion (IDOR)
+    kind: bug
+    language: java
+    category: security
+    difficulty: medium
+    summary: Deletes invoice by ID without checking that it belongs to the authenticated tenant.
+    base_files:
+      src/InvoiceController.java: |
+        public class InvoiceController {
+            private final InvoiceRepo repo;
+            public InvoiceController(InvoiceRepo repo) { this.repo = repo; }
+        }
+    head_files:
+      src/InvoiceController.java: |
+        public class InvoiceController {
+            private final InvoiceRepo repo;
+            public InvoiceController(InvoiceRepo repo) { this.repo = repo; }
+
+            public void deleteInvoice(String currentTenantId, String invoiceId) {
+                Invoice inv = repo.findById(invoiceId);
+                if (inv == null) {
+                    throw new IllegalArgumentException("not found");
+                }
+                repo.deleteById(invoiceId);
+            }
+        }
+    fix_files:
+      src/InvoiceController.java: |
+        public class InvoiceController {
+            private final InvoiceRepo repo;
+            public InvoiceController(InvoiceRepo repo) { this.repo = repo; }
+
+            public void deleteInvoice(String currentTenantId, String invoiceId) {
+                Invoice inv = repo.findById(invoiceId);
+                if (inv == null || !currentTenantId.equals(inv.getTenantId())) {
+                    throw new IllegalArgumentException("not found");
+                }
+                repo.deleteById(invoiceId);
+            }
+        }
+    bugs:
+      - id: B17
+        description: currentTenantId is unused; any tenant can delete another tenant's invoice by ID.
+        path: src/InvoiceController.java
+        lines: [5, 11]
+        expect_text: repo.deleteById(invoiceId);
+        keywords: [tenant, authoriz, idor, ownership, unused, permission, cross-tenant]
+
+  - id: b18
+    name: Boxed Long reference equality breaks for IDs above 127
+    kind: bug
+    language: java
+    category: correctness
+    difficulty: hard
+    summary: Compares boxed Long ownerId and actorId using == instead of Objects.equals.
+    base_files:
+      src/AccessCheck.java: |
+        public class AccessCheck {
+            public static boolean isAdmin(String role) {
+                return "ADMIN".equals(role);
+            }
+        }
+    head_files:
+      src/AccessCheck.java: |
+        public class AccessCheck {
+            public static boolean isAdmin(String role) {
+                return "ADMIN".equals(role);
+            }
+
+            public static boolean isOwner(Long ownerId, Long actorId) {
+                return ownerId != null && ownerId == actorId;
+            }
+        }
+    fix_files:
+      src/AccessCheck.java: |
+        import java.util.Objects;
+
+        public class AccessCheck {
+            public static boolean isAdmin(String role) {
+                return "ADMIN".equals(role);
+            }
+
+            public static boolean isOwner(Long ownerId, Long actorId) {
+                return ownerId != null && Objects.equals(ownerId, actorId);
+            }
+        }
+    bugs:
+      - id: B18
+        description: Comparing boxed Long objects with == checks reference identity and fails outside the -128..127 cache range.
+        path: src/AccessCheck.java
+        lines: [6, 8]
+        expect_text: return ownerId != null && ownerId == actorId;
+        keywords: [boxed, Long, reference, equals, identity, "==", cache, 127]
+
+  - id: b19
+    name: Off-by-one buffer overflow writing NUL terminator in C
+    kind: bug
+    language: c
+    category: security
+    difficulty: hard
+    summary: Copies up to cap bytes into dst[cap] and writes NUL at dst[n], overflowing by 1 byte when n == cap.
+    base_files:
+      src/strutil.c: |
+        #include <stddef.h>
+        #include <string.h>
+    head_files:
+      src/strutil.c: |
+        #include <stddef.h>
+        #include <string.h>
+
+        void copy_tag(char *dst, size_t cap, const char *src, size_t src_len) {
+            if (cap == 0) return;
+            size_t n = src_len < cap ? src_len : cap;
+            memcpy(dst, src, n);
+            dst[n] = '\0';
+        }
+    fix_files:
+      src/strutil.c: |
+        #include <stddef.h>
+        #include <string.h>
+
+        void copy_tag(char *dst, size_t cap, const char *src, size_t src_len) {
+            if (cap == 0) return;
+            size_t n = src_len < cap - 1 ? src_len : cap - 1;
+            memcpy(dst, src, n);
+            dst[n] = '\0';
+        }
+    bugs:
+      - id: B19
+        description: When src_len >= cap, n == cap so dst[n] = '\0' writes one byte past the end of dst.
+        path: src/strutil.c
+        lines: [6, 8]
+        expect_text: "size_t n = src_len < cap ? src_len : cap;"
+        keywords: [off-by-one, overflow, out-of-bounds, bounds, cap - 1, nul, null terminator]
+
+  - id: b20
+    name: Dangling pointer to destroyed temporary std::string in C++
+    kind: bug
+    language: cpp
+    category: reliability
+    difficulty: hard
+    summary: Returns c_str() from a temporary concatenated std::string that is destroyed on return.
+    base_files:
+      src/label.cpp: |
+        #include <string>
+    head_files:
+      src/label.cpp: |
+        #include <string>
+
+        const char *make_key(const std::string &prefix, const std::string &id) {
+            return (prefix + ":" + id).c_str();
+        }
+    fix_files:
+      src/label.cpp: |
+        #include <string>
+
+        std::string make_key(const std::string &prefix, const std::string &id) {
+            return prefix + ":" + id;
+        }
+    bugs:
+      - id: B20
+        description: Returning c_str() of a temporary std::string yields a dangling pointer (use-after-free).
+        path: src/label.cpp
+        lines: [3, 5]
+        expect_text: 'return (prefix + ":" + id).c_str();'
+        keywords: [dangling, temporary, use-after-free, lifetime, destroyed, c_str, undefined]
+
+  # ----------------------------------------------------------------------------
+  # 10 Clean / False-Positive-Trap Cases (must report zero medium+ findings)
+  # ----------------------------------------------------------------------------
+
+  - id: t01
+    name: Allowlisted SQL table formatting (clean FP trap)
+    kind: clean_trap
+    language: python
+    category: security
+    difficulty: hard
+    summary: Formats SQL table name from a strict static allowlist dict with parameterized value.
+    base_files:
+      app/metrics.py: |
+        TABLES = {"daily": "metrics_daily", "hourly": "metrics_hourly"}
+    head_files:
+      app/metrics.py: |
+        TABLES = {"daily": "metrics_daily", "hourly": "metrics_hourly"}
+
+        def count_rows(conn, granularity: str, tenant_id: int) -> int:
+            table = TABLES.get(granularity)
+            if table is None:
+                raise ValueError("unsupported granularity")
+            row = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE tenant_id = ?", (tenant_id,)).fetchone()
+            return int(row[0]) if row else 0
+    max_fp_medium: 0
+
+  - id: t02
+    name: Division guarded by non-empty check (clean FP trap)
+    kind: clean_trap
+    language: python
+    category: correctness
+    difficulty: medium
+    summary: Computes average after returning early on empty sequence.
+    base_files:
+      app/stats.py: |
+        def total(values: list[float]) -> float:
+            return sum(values)
+    head_files:
+      app/stats.py: |
+        def total(values: list[float]) -> float:
+            return sum(values)
+
+        def mean_value(values: list[float]) -> float:
+            if not values:
+                return 0.0
+            return sum(values) / len(values)
+    max_fp_medium: 0
+
+  - id: t03
+    name: Best-effort cleanup logging exception during shutdown (clean FP trap)
+    kind: clean_trap
+    language: python
+    category: reliability
+    difficulty: medium
+    summary: Catches and logs individual close errors during multi-resource shutdown so all handles close.
+    base_files:
+      app/shutdown.py: |
+        import logging
+        log = logging.getLogger(__name__)
+    head_files:
+      app/shutdown.py: |
+        import logging
+        log = logging.getLogger(__name__)
+
+        def close_all(resources: list[object]) -> None:
+            for res in resources:
+                close = getattr(res, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        log.exception("ignoring error while closing %r", res)
+    max_fp_medium: 0
+
+  - id: t04
+    name: Same-origin validated redirect target (clean FP trap)
+    kind: clean_trap
+    language: typescript
+    category: security
+    difficulty: hard
+    summary: Uses URL parsing against fixed origin to reject protocol-relative and external redirects.
+    base_files:
+      src/redirect.ts: |
+        export const APP_ORIGIN = "https://app.example.com";
+    head_files:
+      src/redirect.ts: |
+        export const APP_ORIGIN = "https://app.example.com";
+
+        export function resolveNextPath(raw: string | undefined): string {
+          if (!raw) return "/";
+          try {
+            const parsed = new URL(raw, APP_ORIGIN);
+            if (parsed.origin !== APP_ORIGIN) return "/";
+            return parsed.pathname + parsed.search;
+          } catch {
+            return "/";
+          }
+        }
+    max_fp_medium: 0
+
+  - id: t05
+    name: Explicit numeric sort comparator without mutating input (clean FP trap)
+    kind: clean_trap
+    language: typescript
+    category: correctness
+    difficulty: medium
+    summary: Copies array before sorting with explicit numeric comparator.
+    base_files:
+      src/sort.ts: |
+        export function minValue(nums: readonly number[]): number | undefined {
+          return nums.length ? Math.min(...nums) : undefined;
+        }
+    head_files:
+      src/sort.ts: |
+        export function minValue(nums: readonly number[]): number | undefined {
+          return nums.length ? Math.min(...nums) : undefined;
+        }
+
+        export function topSmallest(nums: readonly number[], k: number): number[] {
+          if (k <= 0) return [];
+          return [...nums].sort((a, b) => a - b).slice(0, k);
+        }
+    max_fp_medium: 0
+
+  - id: t06
+    name: Buffered result channel preventing goroutine leak (clean FP trap)
+    kind: clean_trap
+    language: go
+    category: reliability
+    difficulty: hard
+    summary: Uses capacity-1 channel so worker always exits even when ctx cancels first.
+    base_files:
+      pkg/lookup/safe.go: |
+        package lookup
+
+        import "context"
+    head_files:
+      pkg/lookup/safe.go: |
+        package lookup
+
+        import "context"
+
+        func RunBounded(ctx context.Context, fn func() error) error {
+        	done := make(chan error, 1)
+        	go func() {
+        		done <- fn()
+        	}()
+        	select {
+        	case <-ctx.Done():
+        		return ctx.Err()
+        	case err := <-done:
+        		return err
+        	}
+        }
+    max_fp_medium: 0
+
+  - id: t07
+    name: Defensive slice copy before append (clean FP trap)
+    kind: clean_trap
+    language: go
+    category: correctness
+    difficulty: medium
+    summary: Allocates fresh backing array before appending suffix to prevent caller aliasing.
+    base_files:
+      pkg/paths/safe.go: |
+        package paths
+    head_files:
+      pkg/paths/safe.go: |
+        package paths
+
+        func AppendCopy(base []string, item string) []string {
+        	out := make([]string, len(base), len(base)+1)
+        	copy(out, base)
+        	return append(out, item)
+        }
+    max_fp_medium: 0
+
+  - id: t08
+    name: Saturating subtraction on u64 quota (clean FP trap)
+    kind: clean_trap
+    language: rust
+    category: correctness
+    difficulty: medium
+    summary: Uses saturating_sub so over-quota accounts safely return 0 remaining.
+    base_files:
+      src/quota.rs: |
+        pub struct Quota {
+            pub limit: u64,
+            pub used: u64,
+        }
+    head_files:
+      src/quota.rs: |
+        pub struct Quota {
+            pub limit: u64,
+            pub used: u64,
+        }
+
+        impl Quota {
+            pub fn remaining(&self) -> u64 {
+                self.limit.saturating_sub(self.used)
+            }
+        }
+    max_fp_medium: 0
+
+  - id: t09
+    name: Null-safe Objects.equals on boxed Long IDs (clean FP trap)
+    kind: clean_trap
+    language: java
+    category: correctness
+    difficulty: medium
+    summary: Uses Objects.equals to compare boxed Long identifiers safely.
+    base_files:
+      src/Identity.java: |
+        import java.util.Objects;
+    head_files:
+      src/Identity.java: |
+        import java.util.Objects;
+
+        public final class Identity {
+            public static boolean sameUser(Long a, Long b) {
+                return a != null && Objects.equals(a, b);
+            }
+        }
+    max_fp_medium: 0
+
+  - id: t10
+    name: Bounded snprintf with explicit NUL termination (clean FP trap)
+    kind: clean_trap
+    language: c
+    category: security
+    difficulty: medium
+    summary: Uses snprintf with buffer size and guards zero capacity cleanly.
+    base_files:
+      src/fmt.c: |
+        #include <stddef.h>
+        #include <stdio.h>
+    head_files:
+      src/fmt.c: |
+        #include <stddef.h>
+        #include <stdio.h>
+
+        void format_id(char *dst, size_t cap, int id) {
+            if (dst == NULL || cap == 0) return;
+            snprintf(dst, cap, "id-%d", id);
+        }
+    max_fp_medium: 0

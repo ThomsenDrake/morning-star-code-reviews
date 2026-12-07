@@ -37,6 +37,7 @@ EXPECTED = {
     "msreview_structure": (CEILING, HEARTBEAT, 3, 2.0),
     "msreview_merge": (timedelta(minutes=2), None, 2, 2.0),
     "msreview_verify": (CEILING, HEARTBEAT, 2, 2.0),
+    "msreview_thread_qa": (CEILING, HEARTBEAT, 2, 2.0),
     "msreview_finalize": (timedelta(minutes=2), None, 2, 2.0),
     # GitHub rate-limit waits (up to 15 minutes per request) fit inside.
     "msreview_publish": (timedelta(minutes=20), None, 6, 3.0),

@@ -295,3 +295,87 @@ def test_find_definitions_ignores_non_identifier_names(make_repo) -> None:
 )
 def test_more_call_forms_are_not_definitions(line: str) -> None:
     assert match_definition(line, {"target"}) is None
+
+
+# --------------------------------------------------------------------------------------
+# Tree-sitter structural context (callers, enclosing signatures, types, related tests)
+# --------------------------------------------------------------------------------------
+
+
+def test_collect_surfaces_unchanged_callers_ignoring_comments(make_repo) -> None:
+    base = {
+        "app/pricing.py": "def compute_tax(amount: int) -> int:\n    return amount * 10 // 100\n",
+        "app/checkout.py": (
+            "from app.pricing import compute_tax\n\n"
+            "def finalize_order(subtotal: int) -> int:\n"
+            "    return subtotal + compute_tax(subtotal)\n"
+        ),
+        "app/notes.py": '# compute_tax(100) is mentioned in a comment\nMSG = "compute_tax(200)"\n',
+    }
+    head = {
+        **base,
+        "app/pricing.py": (
+            "def compute_tax(amount: int, region: str) -> int:\n    return amount * 10 // 100\n"
+        ),
+    }
+    repo, (b, hd) = make_repo(base, head)
+    patches = local_patches(str(repo), b, hd, ["app/pricing.py"])
+    defs = collect(str(repo), [patches["app/pricing.py"]], {"app/pricing.py"})
+    callers = [d for d in defs if d.kind == "caller"]
+    assert len(callers) == 1
+    assert callers[0].path == "app/checkout.py"
+    assert callers[0].line == 4
+    assert "compute_tax" in callers[0].name
+    assert "finalize_order" in callers[0].name
+    assert "--- caller of " in callers[0].render()
+
+
+def test_collect_surfaces_enclosing_signature_for_deep_hunk(make_repo) -> None:
+    body_lines = [f"        step_{i} = {i}" for i in range(1, 20)]
+    base_src = "\n".join(
+        [
+            "class LedgerProcessor:",
+            "    def settle_invoice(self, invoice_id: str, dry_run: bool = False) -> int:",
+            *body_lines,
+            "        return step_19",
+            "",
+        ]
+    )
+    head_src = base_src.replace("return step_19", "return step_19 + 1")
+    repo, (b, hd) = make_repo({"ledger.py": base_src}, {"ledger.py": head_src})
+    patches = local_patches(str(repo), b, hd, ["ledger.py"])
+    defs = collect(str(repo), [patches["ledger.py"]], {"ledger.py"})
+    enclosing = [d for d in defs if d.kind == "enclosing"]
+    names = {d.name for d in enclosing}
+    assert "LedgerProcessor" in names
+    assert "LedgerProcessor.settle_invoice" in names
+    assert all("--- enclosing " in d.render() for d in enclosing)
+
+
+def test_collect_surfaces_referenced_types_and_related_tests(make_repo) -> None:
+    base = {
+        "src/types.ts": (
+            "export interface BillingRule {\n  rate: number;\n  currency: string;\n}\n"
+        ),
+        "src/invoice.ts": "export function total(n: number): number {\n  return n;\n}\n",
+        "src/invoice.test.ts": (
+            "import { total } from './invoice';\nfunction testTotal() {\n  return total(10);\n}\n"
+        ),
+    }
+    head = {
+        **base,
+        "src/invoice.ts": (
+            "import { BillingRule } from './types';\n"
+            "export function total(n: number, rule: BillingRule): number {\n"
+            "  return n * rule.rate;\n"
+            "}\n"
+        ),
+    }
+    repo, (b, hd) = make_repo(base, head)
+    patches = local_patches(str(repo), b, hd, ["src/invoice.ts"])
+    defs = collect(str(repo), [patches["src/invoice.ts"]], {"src/invoice.ts"})
+    types = [d for d in defs if d.kind == "type"]
+    tests = [d for d in defs if d.kind == "test"]
+    assert any(d.name == "BillingRule" and d.path == "src/types.ts" for d in types)
+    assert any(d.path == "src/invoice.test.ts" for d in tests)
+    assert load_related(dump_related(defs)) == defs

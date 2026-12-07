@@ -346,6 +346,7 @@ def agent_job(
         format_target=format_target,
         run_limits=run_limits,
         cooldown_path=str(cooldown_path) if cooldown_path is not None else None,
+        lens=role.lens if phase == "explore" else None,
     )
 
 

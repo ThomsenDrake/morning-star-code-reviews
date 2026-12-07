@@ -129,6 +129,8 @@ def rate_limit_wait_seconds(
         usages.append(inp.verify.usage)
         if inp.verify.formatter_usage is not None:
             usages.append(inp.verify.formatter_usage)
+    if inp.thread_qa is not None and inp.thread_qa.usage is not None:
+        usages.append(inp.thread_qa.usage)
     return sum(u.rate_limit_wait_seconds for u in usages)
 
 
@@ -186,6 +188,8 @@ def finalize_sync(
         drafts=primary_prior_claims_win(drafts, inp.prep.roles.explorer_model),
         merge=inp.merge,
         verify=inp.verify,
+        thread_answers=inp.thread_qa.answers if inp.thread_qa is not None else (),
+        thread_qa_usage=inp.thread_qa.usage if inp.thread_qa is not None else None,
     )
 
 
@@ -197,7 +201,7 @@ def finalize_sync(
 )
 async def finalize(inp: FinalizeInput) -> FinalReview:
     """Anchoring, ids, dedupe, prior reconciliation, verdict and rendering."""
-    ctx = guard(inp.req, inp.snap, inp.prep, inp.merge, inp.verify)
+    ctx = guard(inp.req, inp.snap, inp.prep, inp.merge, inp.verify, inp.thread_qa)
     with activity_errors():
         run_dir = require_dir(inp.prep.job_root)
         explores = [load_kept(run_dir, ExploreResult, s) for s in inp.explore_seals]

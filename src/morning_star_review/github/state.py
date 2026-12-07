@@ -31,6 +31,8 @@ __all__ = [
     "finding_marker",
     "is_bot_comment",
     "is_summary_body",
+    "qa_ids_in",
+    "qa_marker",
     "reply_ids_in",
     "reply_marker",
     "same_login",
@@ -53,6 +55,7 @@ _STATE_RE = re.compile(
 _FINDING_ID = r"f[0-9a-f]{6,32}"  # "f" + 12 hex today; the parser is the authority
 _FINDING_RE = re.compile(rf"<!-- {_PREFIX}:finding ({_FINDING_ID}) -->")
 _REPLY_RE = re.compile(rf"<!-- {_PREFIX}:resolved ([A-Za-z0-9_-]{{1,40}}) -->")
+_QA_RE = re.compile(rf"<!-- {_PREFIX}:qa (\d{{1,20}}) -->")
 _ID_OK = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
 
@@ -91,6 +94,18 @@ def finding_ids_in(body: str) -> list[str]:
 def reply_ids_in(body: str) -> list[str]:
     """Finding ids named by "looks addressed" reply markers in ``body``."""
     return list(dict.fromkeys(m.group(1) for m in _REPLY_RE.finditer(body or "")))
+
+
+def qa_marker(comment_id: int) -> str:
+    """Marker on our in-thread Q&A reply so retries never answer the same comment twice."""
+    if comment_id < 1:
+        raise ValueError("invalid comment id")
+    return f"<!-- {_PREFIX}:qa {comment_id} -->"
+
+
+def qa_ids_in(body: str) -> set[int]:
+    """Question comment ids already answered by bot replies in ``body``."""
+    return {int(m.group(1)) for m in _QA_RE.finditer(body or "")}
 
 
 def is_summary_body(body: str | None) -> bool:

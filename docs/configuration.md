@@ -110,6 +110,7 @@ ensemble:
   explorers:                     # 1-5 distinct models; wins over models.explorer
     - zai-glm-5-4
     - mistral-large-4
+  lenses: false                  # true (auto-assign correctness/security/reliability) or list of lenses
 
 verify:
   enabled: true                  # true | false; omit to follow the preset
@@ -154,7 +155,8 @@ checks: true                     # publish a "Morning Star Code Review" GitHub C
 suggestions: true                # validated suggestion blocks in inline comments
 
 context:
-  related_definitions: true      # show the agents the definitions of called functions
+  related_definitions: true      # Tree-sitter cross-file context (callees, callers, types, enclosing signatures, tests)
+  auto_guidance: true            # auto-ingest bounded base-branch AGENTS.md, CLAUDE.md, CONTRIBUTING.md
 ```
 
 ### Keys
@@ -165,6 +167,7 @@ context:
 | `preset` | preset name | `best` | Ignored when the run sets an explicit preset |
 | `models.explorer` / `.verifier` / `.formatter` | model id | from the preset | |
 | `ensemble.explorers` | list of 1-5 model ids | from the preset | Two or more entries make an ensemble |
+| `ensemble.lenses` | `bool` or list of `general` \| `correctness` \| `security` \| `reliability` | `false` | Optional complementary review lenses across parallel explorers while preserving consensus voting |
 | `verify.enabled` | bool | from the preset | |
 | `reasoning_effort.explorer` / `.verifier` / `.formatter` | effort | from the preset | An effort that the model does not accept falls back to the preset value |
 | `budgets.*` | whole numbers ≥ 1 (`max_cost_usd`: a number > 0; `inline_diff_chars`: ≥ 0) | see [Budgets](#budgets) | Can only lower |
@@ -182,7 +185,8 @@ context:
 | `summary.show_usage` | bool | `true` | Turn off to hide models, tokens and cost in public repositories |
 | `labels` | bool | `true` | One label per PR: `msreview: ready to merge`, `msreview: findings` (open findings at or above `review.blocking_severity`) or `msreview: incomplete` |
 | `suggestions` | bool | `true` | |
-| `context.related_definitions` | bool | `true` | Adds the definitions of functions called on added lines, so the agents can check call sites |
+| `context.related_definitions` | bool | `true` | Adds Tree-sitter structural cross-file context (callee definitions, referenced types, callers of modified functions, enclosing signatures, and related tests) |
+| `context.auto_guidance` | bool | `true` | Auto-ingests bounded excerpts of base-branch `AGENTS.md`, `CLAUDE.md`, and `CONTRIBUTING.md` inside an untrusted block |
 
 The following are excluded without any configuration: lock files, minified bundles,
 source maps, snapshots, binary files, and files that a generator marked as

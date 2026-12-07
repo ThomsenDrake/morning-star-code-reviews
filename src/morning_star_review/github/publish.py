@@ -26,8 +26,10 @@ from morning_star_review.core.contract import (
     ReviewOutcome,
     ReviewRequest,
     Stage,
+    ThreadAnswer,
 )
 from morning_star_review.core.jsonio import write_json_atomic, write_text_atomic
+from morning_star_review.core.qa import format_thread_reply
 from morning_star_review.core.runctx import RunContext
 from morning_star_review.core.sanitize import code_span, sanitize_inline, strip_markers
 from morning_star_review.github import graphql
@@ -48,6 +50,8 @@ from morning_star_review.github.state import (
     finding_marker,
     is_bot_comment,
     is_summary_body,
+    qa_ids_in,
+    qa_marker,
     reply_ids_in,
     reply_marker,
 )
@@ -738,6 +742,41 @@ async def _close_priors(
     return out
 
 
+def _answered_qa_ids(comments: list[Any], bot_login: str | None) -> set[int]:
+    out: set[int] = set()
+    for c in comments:
+        if is_bot_comment(c, bot_login) and c.get("in_reply_to_id") is not None:
+            out.update(qa_ids_in(str(c.get("body") or "")))
+    return out
+
+
+async def _post_thread_answers(
+    gh: GitHubHttp,
+    snap: PrSnapshot,
+    answers: Sequence[ThreadAnswer],
+    comments: list[Any],
+) -> list[str]:
+    """Post idempotent in-thread replies for ``answers``; returns non-fatal notes."""
+    if not answers:
+        return []
+    already = _answered_qa_ids(comments, snap.bot_login)
+    base = _repo_path(snap)
+    notes: list[str] = []
+    for ans in answers:
+        if ans.question_comment_id in already:
+            continue
+        body = format_thread_reply(ans, qa_marker(ans.question_comment_id))
+        try:
+            await gh.post_json(
+                f"{base}/pulls/{snap.number}/comments/{ans.reply_to_id}/replies",
+                {"body": body},
+            )
+            already.add(ans.question_comment_id)
+        except GitHubLasting as exc:
+            notes.append(f"could not post thread Q&A reply for {ans.finding_id} ({exc})"[:300])
+    return notes
+
+
 def _app_slug(bot_login: str | None) -> str | None:
     if not bot_login:
         return None
@@ -828,11 +867,12 @@ async def publish(
     payloads = [(f, _comment_payload(f, render(f, snap))) for f in new]
     sent = await _post_review(gh, snap, payloads, replies)
     review_url, unplaced = sent.review_url, sent.unplaced
+    qa_notes = await _post_thread_answers(gh, snap, final.thread_answers, comments)
 
     comments = await gh.paginate(comments_path)
     posted = posted_inline(comments, snap.bot_login)
     closed = await _close_priors(gh, fixed, comments, sent.gone)
-    notes = [*sent.notes, *closed.notes]
+    notes = [*sent.notes, *qa_notes, *closed.notes]
 
     issue_comments = await gh.paginate(f"{base}/issues/{snap.number}/comments")
     existing = find_summary_comment(issue_comments, snap.bot_login)

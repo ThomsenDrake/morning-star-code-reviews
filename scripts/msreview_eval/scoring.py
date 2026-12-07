@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from morning_star_review.core.ids import norm
+from morning_star_review.core.models import MODEL_TABLE
 from msreview_eval.cases import BugKey, CaseKey, Location
 
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -312,6 +313,30 @@ class UsageTotals:
         return totals
 
 
+def cached_cost_usd(usage: Mapping[str, Any], fallback_cost: float) -> float:
+    """Estimate USD cost charging cached input tokens at each model's cached-read price."""
+    if not usage:
+        return fallback_cost
+    total = 0.0
+    matched = False
+    for entry in usage.values():
+        if not isinstance(entry, Mapping):
+            continue
+        model_id = str(entry.get("model") or "")
+        spec = MODEL_TABLE.get(model_id)
+        if spec is None:
+            total += float(entry.get("cost_usd") or 0.0)
+            continue
+        matched = True
+        inp = int(entry.get("input_tokens") or 0)
+        cached = min(int(entry.get("cached_input_tokens") or 0), inp)
+        uncached = max(0, inp - cached)
+        out = int(entry.get("output_tokens") or 0)
+        cached_rate = spec.price_cached_in if spec.price_cached_in is not None else spec.price_in
+        total += (uncached * spec.price_in + cached * cached_rate + out * spec.price_out) / 1e6
+    return round(total, 6) if matched else fallback_cost
+
+
 @dataclass
 class RunScore:
     case: str
@@ -325,6 +350,7 @@ class RunScore:
     inline_detected: dict[str, bool] = field(default_factory=dict)
     located_only: list[str] = field(default_factory=list)
     refuted_bugs: list[str] = field(default_factory=list)
+    refuted_total: int = 0
     findings: int = 0
     findings_medium: int = 0
     false_positives: list[str] = field(default_factory=list)
@@ -341,6 +367,7 @@ class RunScore:
     complete: bool | None = None
     usage: UsageTotals = field(default_factory=UsageTotals)
     cost_usd: float = 0.0
+    cached_cost_usd: float = 0.0
     seconds: float | None = None
     head_sha_ok: bool | None = None
     checks: dict[str, bool] = field(default_factory=dict)
@@ -445,6 +472,7 @@ def score_run(
     if score.status not in ("posted", "report"):
         score.error = f"status={score.status}: {outcome.get('reason') or ''}"[:300]
     score.cost_usd = float(outcome.get("cost_usd") or 0.0)
+    score.cached_cost_usd = cached_cost_usd(outcome.get("usage") or {}, score.cost_usd)
     score.usage = UsageTotals.from_outcome(outcome.get("usage") or {})
     expected_sha = meta.get("expected_head_sha")
     if expected_sha and outcome.get("head_sha"):
@@ -490,7 +518,9 @@ def score_run(
     score.located_only = [
         entry for entry in score.located_only if not score.detected[entry.split(":", 1)[0]]
     ]
-    for refuted in _refuted_findings(outcome):
+    refuted_list = _refuted_findings(outcome)
+    score.refuted_total = len(refuted_list)
+    for refuted in refuted_list:
         for bug in case.bugs:
             if (
                 not score.detected[bug.id]
