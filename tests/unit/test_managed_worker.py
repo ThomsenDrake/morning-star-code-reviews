@@ -15,7 +15,7 @@ from morning_star_review.activities.agent_launcher import agent_env
 from morning_star_review.agent.runtime import MistralChatBackend
 from morning_star_review.core import runclock
 from morning_star_review.core.contract import OperatorPolicy, ReviewRequest
-from morning_star_review.core.errors import MsreviewNoRunContext
+from morning_star_review.core.errors import MsreviewBadRequest, MsreviewNoRunContext
 from morning_star_review.core.guard import guard
 from morning_star_review.core.runctx import (
     RunContext,
@@ -215,6 +215,48 @@ async def test_managed_cleanup_and_stale_sweep_preserve_active_and_unrelated_dir
         assert unrelated_nested_dir.exists()
     finally:
         clear_run_context()
+
+
+def test_allocate_run_dir_rejects_unmarked_collision_and_preserves_files(tmp_path: Path) -> None:
+    cfg = ManagedWorkerConfig(
+        run_root=str(tmp_path),
+        mistral_api_key="mk-test",
+        static_github_token="ghp_test",
+        seal_secret=b"c" * 32,
+        deadline_minutes=25.0,
+    )
+    mgr = ManagedContextManager(cfg, on_worker=False, now_fn=lambda: 10_000.0)
+    exec_id = "msreview-acme-widget-pr12-0123456789ab"
+    colliding = mgr.runs_dir / exec_id
+    colliding.mkdir(parents=True, exist_ok=True)
+    preserved = colliding / "results.csv"
+    preserved.write_text("col\nval\n", encoding="utf-8")
+
+    with pytest.raises(MsreviewBadRequest, match="not owned by execution"):
+        mgr.resolve(exec_id, _sample_req(12))
+
+    assert not (colliding / _RUN_OWNER_MARKER).exists()
+    assert preserved.read_text(encoding="utf-8") == "col\nval\n"
+
+    mgr.cleanup_execution(exec_id)
+    assert preserved.read_text(encoding="utf-8") == "col\nval\n"
+
+    foreign_id = "msreview-acme-widget-pr13-abcdef012345"
+    foreign_dir = mgr.runs_dir / foreign_id
+    foreign_dir.mkdir(parents=True, exist_ok=True)
+    (foreign_dir / _RUN_OWNER_MARKER).write_text("other-exec\n", encoding="utf-8")
+    with pytest.raises(MsreviewBadRequest, match="not owned by execution"):
+        mgr.resolve(foreign_id, _sample_req(13))
+    mgr.cleanup_execution(foreign_id)
+    assert foreign_dir.exists()
+
+    owned_id = "msreview-acme-widget-pr14-fedcba987654"
+    first_ctx = mgr.resolve(owned_id, _sample_req(14))
+    restarted_mgr = ManagedContextManager(cfg, on_worker=False, now_fn=lambda: 10_050.0)
+    reused_ctx = restarted_mgr.resolve(owned_id, _sample_req(14))
+    assert reused_ctx.run_dir == first_ctx.run_dir
+    restarted_mgr.cleanup_execution(owned_id)
+    assert not first_ctx.run_dir.exists()
 
 
 def test_managed_github_clients_inherit_run_clock_wait_cutoff(tmp_path: Path) -> None:

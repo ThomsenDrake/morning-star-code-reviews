@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from morning_star_review.core.contract import ReviewRequest
+from morning_star_review.core.errors import MsreviewBadRequest
 from morning_star_review.core.naming import parse_pr_url
 from morning_star_review.core.runclock import (
     MAX_DEADLINE_MINUTES,
@@ -265,33 +266,61 @@ class ManagedContextManager:
             not execution_id
             or "/" in execution_id
             or "\\" in execution_id
+            or "\x00" in execution_id
             or execution_id in (".", "..")
         ):
             return None
-        candidate = (self._runs_dir / execution_id).resolve()
+        candidate = self._runs_dir / execution_id
         if candidate.parent != self._runs_dir:
             return None
         return candidate
 
-    def _is_owned_run_dir(self, path: Path) -> bool:
-        return path.is_dir() and not path.is_symlink() and (path / _RUN_OWNER_MARKER).is_file()
+    def _is_owned_run_dir(self, path: Path, *, expected_execution_id: str | None = None) -> bool:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        marker = path / _RUN_OWNER_MARKER
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        try:
+            recorded = marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        if not recorded:
+            return False
+        expected = expected_execution_id if expected_execution_id is not None else path.name
+        return recorded == expected
 
     def _allocate_run_dir(self, execution_id: str) -> None:
         target = self._safe_run_dir(execution_id)
         if target is None:
-            return
+            raise MsreviewBadRequest(f"invalid execution id: {execution_id!r}")
         self._runs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            target.mkdir(mode=0o700, exist_ok=False)
+        except FileExistsError:
+            if self._is_owned_run_dir(target, expected_execution_id=execution_id):
+                return
+            raise MsreviewBadRequest(
+                f"run directory already exists and is not owned by execution {execution_id!r}"
+            ) from None
         marker = target / _RUN_OWNER_MARKER
-        if not marker.exists():
-            marker.write_text(f"{execution_id}\n", encoding="utf-8")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(marker, flags, 0o600)
+        try:
+            os.write(fd, f"{execution_id}\n".encode())
+        finally:
+            os.close(fd)
 
     def cleanup_execution(self, execution_id: str) -> None:
         """Drop ``execution_id`` from the cache and delete its worker-owned scratch directory."""
         with self._lock:
             self._contexts.pop(execution_id, None)
         target = self._safe_run_dir(execution_id)
-        if target is not None and self._is_owned_run_dir(target):
+        if target is not None and self._is_owned_run_dir(
+            target, expected_execution_id=execution_id
+        ):
             shutil.rmtree(target, ignore_errors=True)
 
     def sweep_stale_runs(self, *, retention_s: float | None = None) -> int:
